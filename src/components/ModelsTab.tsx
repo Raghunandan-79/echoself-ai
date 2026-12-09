@@ -63,7 +63,14 @@ export default function ModelsTab({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      <div className="max-w-2xl">
+        <h2 className="text-2xl font-bold tracking-tight text-white">Engine Diagnostics</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Status of your local laptop voice models and optional college DGX cloud services.
+        </p>
+      </div>
+
+      <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-white">

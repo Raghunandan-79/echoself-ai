@@ -4,6 +4,8 @@ import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { addRun, getProfile, getUploadsDir } from "@/lib/db";
 import { callDgxChat, synthesizeDgxTts, transcribeDgxStt } from "@/lib/dgx";
+import { synthesizeLocalSpeech, transcribeLocalAudio } from "@/lib/local-engine";
+import { getLocalClone } from "@/lib/local-voices";
 
 export async function POST(req: NextRequest) {
   try {
@@ -242,54 +244,109 @@ export async function POST(req: NextRequest) {
     const dgxVoiceId = (body.dgxVoiceId || "").trim();
     if (dgxVoiceId && generatedScript) {
       const ttsInput = generatedScript.slice(0, 1500);
-      const isIndic = /^(hi_|doi_|ur_|ks_)/.test(dgxVoiceId);
-      const ttsModelLabel = dgxVoiceId.startsWith("vc_")
-        ? `qwen3-tts-clone (${dgxVoiceId})`
-        : isIndic
-          ? `indic-tts (${dgxVoiceId})`
-          : `kokoro-tts (${dgxVoiceId})`;
 
-      modelsAttempted.push(ttsModelLabel);
-      const ttsRes = await synthesizeDgxTts({
-        input: ttsInput,
-        voice: dgxVoiceId,
-        backend: isIndic ? "indic" : undefined,
-        timeoutMs: 95000,
-      });
+      if (dgxVoiceId.startsWith("local_")) {
+        const localClone = getLocalClone(dgxVoiceId);
+        const ttsModelLabel = `local-chatterbox (${localClone?.name || dgxVoiceId})`;
+        modelsAttempted.push(ttsModelLabel);
 
-      ttsLatencyMs = ttsRes.latencyMs;
-      outputs.push({
-        model: ttsModelLabel,
-        ok: ttsRes.ok,
-        latencyMs: ttsRes.latencyMs,
-        error: ttsRes.error,
-      });
-
-      if (ttsRes.ok && ttsRes.audioBuffer) {
-        const audioName = `director_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.mp3`;
-        fs.writeFileSync(path.join(getUploadsDir(), audioName), ttsRes.audioBuffer);
-        synthesizedAudioUrl = `/api/uploads/${audioName}`;
-        synthesizedBytes = ttsRes.audioBuffer.length;
-
-        if (body.verifyWithStt !== false) {
-          const sttModelLabel = isIndic ? `indic-stt (${language})` : "whisper-stt";
-          modelsAttempted.push(sttModelLabel);
-          const sttRes = await transcribeDgxStt({
-            audioBuffer: ttsRes.audioBuffer,
-            fileName: audioName,
-            mimeType: "audio/mpeg",
-            backend: isIndic ? "indic" : "whisper",
-            language: isIndic ? language : undefined,
-          });
-          sttLatencyMs = sttRes.latencyMs;
-          sttTranscript = sttRes.text;
+        if (!localClone) {
           outputs.push({
-            model: sttModelLabel,
-            ok: sttRes.ok,
-            latencyMs: sttRes.latencyMs,
-            content: sttRes.text,
-            error: sttRes.error,
+            model: ttsModelLabel,
+            ok: false,
+            latencyMs: 0,
+            error: "Local voice clone not found on laptop",
           });
+        } else {
+          const audioName = `director_local_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.wav`;
+          const outputPath = path.join(getUploadsDir(), audioName);
+          const voiceAudioPath = path.join(getUploadsDir(), path.basename(localClone.audioFileName));
+          const embedPath = path.join(process.cwd(), "data", "local_embeds", `${path.basename(dgxVoiceId)}.npz`);
+          const localRes = await synthesizeLocalSpeech({
+            text: ttsInput,
+            voiceAudioPath,
+            embedPath,
+            outputPath,
+          });
+          ttsLatencyMs = localRes.latencyMs ?? 0;
+          outputs.push({
+            model: ttsModelLabel,
+            ok: localRes.ok,
+            latencyMs: ttsLatencyMs,
+            error: localRes.error,
+          });
+          if (localRes.ok) {
+            synthesizedAudioUrl = `/api/uploads/${audioName}`;
+            synthesizedBytes = localRes.bytes;
+            if (body.verifyWithStt !== false) {
+              const sttLabel = "local-faster-whisper-stt";
+              modelsAttempted.push(sttLabel);
+              const sttRes = await transcribeLocalAudio({
+                audioPath: outputPath,
+                language: language === "hi" ? "hi" : "en",
+              });
+              sttLatencyMs = sttRes.latencyMs;
+              sttTranscript = sttRes.text;
+              outputs.push({
+                model: sttLabel,
+                ok: sttRes.ok,
+                latencyMs: sttRes.latencyMs ?? 0,
+                content: sttRes.text,
+                error: sttRes.error,
+              });
+            }
+          }
+        }
+      } else {
+        const isIndic = /^(hi_|doi_|ur_|ks_)/.test(dgxVoiceId);
+        const ttsModelLabel = dgxVoiceId.startsWith("vc_")
+          ? `qwen3-tts-clone (${dgxVoiceId})`
+          : isIndic
+            ? `indic-tts (${dgxVoiceId})`
+            : `kokoro-tts (${dgxVoiceId})`;
+
+        modelsAttempted.push(ttsModelLabel);
+        const ttsRes = await synthesizeDgxTts({
+          input: ttsInput,
+          voice: dgxVoiceId,
+          backend: isIndic ? "indic" : undefined,
+          timeoutMs: 95000,
+        });
+
+        ttsLatencyMs = ttsRes.latencyMs;
+        outputs.push({
+          model: ttsModelLabel,
+          ok: ttsRes.ok,
+          latencyMs: ttsRes.latencyMs,
+          error: ttsRes.error,
+        });
+
+        if (ttsRes.ok && ttsRes.audioBuffer) {
+          const audioName = `director_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.mp3`;
+          fs.writeFileSync(path.join(getUploadsDir(), audioName), ttsRes.audioBuffer);
+          synthesizedAudioUrl = `/api/uploads/${audioName}`;
+          synthesizedBytes = ttsRes.audioBuffer.length;
+
+          if (body.verifyWithStt !== false) {
+            const sttModelLabel = isIndic ? `indic-stt (${language})` : "whisper-stt";
+            modelsAttempted.push(sttModelLabel);
+            const sttRes = await transcribeDgxStt({
+              audioBuffer: ttsRes.audioBuffer,
+              fileName: audioName,
+              mimeType: "audio/mpeg",
+              backend: isIndic ? "indic" : "whisper",
+              language: isIndic ? language : undefined,
+            });
+            sttLatencyMs = sttRes.latencyMs;
+            sttTranscript = sttRes.text;
+            outputs.push({
+              model: sttModelLabel,
+              ok: sttRes.ok,
+              latencyMs: sttRes.latencyMs,
+              content: sttRes.text,
+              error: sttRes.error,
+            });
+          }
         }
       }
     }

@@ -1,24 +1,29 @@
 "use client";
 
 import { useState } from "react";
-import { Cpu, Loader2, Play } from "lucide-react";
+import { Check, Copy, Image as ImageIcon, Loader2, Sparkles } from "lucide-react";
 import type { StudioRun } from "@/lib/types";
 
-const ALL_DGX_MODELS = [
-  "llama3.1:8b",
-  "qwen3.8-flash-next",
-  "qwen3-vl:8b-instruct",
-  "gpt-oss:20b",
+const WRITER_OPTIONS = [
+  { id: "llama3.1:8b", label: "Balanced Writer", tag: "Natural & Fast" },
+  { id: "qwen3.8-flash-next", label: "Quick Draft", tag: "Punchy Hooks" },
+  { id: "gpt-oss:20b", label: "Deep Editor", tag: "Nuanced & Rich" },
+  { id: "qwen3-vl:8b-instruct", label: "Scene Vision", tag: "Reads Images" },
 ];
 
 export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: StudioRun) => void }) {
   const [prompt, setPrompt] = useState(
-    "Write a 2-sentence natural voiceover introducing an AI voice cloning & video dubbing system.",
+    "Write a warm 2-sentence intro for a creator launching their own AI voice studio.",
   );
-  const [selected, setSelected] = useState<string[]>(ALL_DGX_MODELS);
+  const [selected, setSelected] = useState<string[]>([
+    "llama3.1:8b",
+    "qwen3.8-flash-next",
+    "gpt-oss:20b",
+  ]);
   const [imageDataUrl, setImageDataUrl] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [run, setRun] = useState<StudioRun | null>(null);
+  const [copiedModel, setCopiedModel] = useState("");
   const [error, setError] = useState("");
 
   const toggleModel = (id: string) => {
@@ -36,7 +41,7 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selected.length === 0) {
-      setError("Select at least one DGX model.");
+      setError("Pick at least one writing style.");
       return;
     }
     setLoading(true);
@@ -56,68 +61,75 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
       setRun(data.run);
       onRunCreated(data.run);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed");
+      setError(err instanceof Error ? err.message : "Could not generate scripts");
     } finally {
       setLoading(false);
     }
   };
 
+  const copyText = async (model: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedModel(model);
+    setTimeout(() => setCopiedModel(""), 1500);
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
+      <div className="max-w-2xl">
+        <h2 className="text-2xl font-bold tracking-tight text-white">Script Lab</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Compare multiple AI writing styles side-by-side to find the exact tone before turning it
+          into speech.
+        </p>
+      </div>
+
       <form
         onSubmit={handleRun}
-        className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5"
+        className="space-y-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 shadow-xl shadow-black/20"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-            <Cpu className="h-4 w-4 text-violet-400" />
-            DGX Multi-Model Arena (Compare All 4 Hosted Models)
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            {ALL_DGX_MODELS.map((id) => {
-              const active = selected.includes(id);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => toggleModel(id)}
-                  className={`rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
-                    active
-                      ? "border-violet-500 bg-violet-600/20 text-violet-200"
-                      : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {id}
-                </button>
-              );
-            })}
-          </div>
+        <div className="flex flex-wrap gap-2">
+          {WRITER_OPTIONS.map((w) => {
+            const active = selected.includes(w.id);
+            return (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => toggleModel(w.id)}
+                className={`flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-200"
+                    : "border-white/[0.08] bg-white/[0.02] text-slate-400 hover:text-white"
+                }`}
+              >
+                <span>{w.label}</span>
+                <span className="text-[10px] opacity-70">· {w.tag}</span>
+              </button>
+            );
+          })}
         </div>
 
         <textarea
           rows={3}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-violet-500 focus:outline-none"
+          placeholder="What do you want your script to say?"
+          className="w-full rounded-xl border border-white/[0.08] bg-black/30 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <label className="text-xs text-slate-400">Optional image (for qwen3-vl):</label>
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleImage}
-              className="text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-xs file:text-slate-200"
-            />
-          </div>
+          <label className="flex cursor-pointer items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-white/[0.06]">
+            <ImageIcon className="h-3.5 w-3.5 text-slate-400" />
+            <span>{imageDataUrl ? "Scene image attached" : "Attach scene image (optional)"}</span>
+            <input type="file" accept="image/*" onChange={handleImage} className="hidden" />
+          </label>
+
           <button
             type="submit"
             disabled={loading}
-            className="flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 px-5 py-2 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-50"
           >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-            Run Across Selected Models
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {loading ? "Writing..." : "Generate Variations"}
           </button>
         </div>
 
@@ -126,38 +138,56 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
 
       {run && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {run.outputs.map((out) => (
-            <div
-              key={out.model}
-              className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/70 p-4"
-            >
-              <div>
-                <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-2">
-                  <span className="font-mono text-xs font-semibold text-slate-100">{out.model}</span>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="text-slate-400">{out.latencyMs} ms</span>
-                    {out.tokens !== undefined && (
-                      <span className="text-slate-500">{out.tokens} tok</span>
+          {run.outputs.map((out) => {
+            const meta = WRITER_OPTIONS.find((w) => w.id === out.model);
+            return (
+              <div
+                key={out.model}
+                className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5"
+              >
+                <div>
+                  <div className="mb-3 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        {meta?.label || out.model}
+                      </h3>
+                      <p className="text-[11px] text-slate-400">{meta?.tag || "AI Writer"}</p>
+                    </div>
+                    {out.ok && out.content ? (
+                      <button
+                        type="button"
+                        onClick={() => copyText(out.model, out.content || "")}
+                        className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-300 hover:bg-white/[0.08]"
+                      >
+                        {copiedModel === out.model ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> Copy
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] text-amber-300">
+                        Unavailable right now
+                      </span>
                     )}
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] ${
-                        out.ok
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-amber-500/15 text-amber-300"
-                      }`}
-                    >
-                      {out.ok ? "Online" : "Timeout/Error"}
-                    </span>
                   </div>
+                  {out.ok ? (
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">
+                      {out.content}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-slate-400">
+                      This writer took too long to respond. Try running again or pick another style.
+                    </p>
+                  )}
                 </div>
-                {out.ok ? (
-                  <p className="whitespace-pre-wrap text-sm text-slate-200">{out.content}</p>
-                ) : (
-                  <p className="text-xs text-amber-300">{out.error}</p>
-                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

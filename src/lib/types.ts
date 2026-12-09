@@ -51,6 +51,18 @@ export interface VoiceAvatarProfile {
   createdAt: string;
 }
 
+export interface LocalVoiceClone {
+  voice_id: string;
+  name: string;
+  language: string;
+  audioFileName: string;
+  duration_secs?: number;
+  transcript?: string;
+  transcript_source?: string;
+  engine?: string;
+  created_at: string;
+}
+
 export interface DgxVoiceClone {
   voice_id: string;
   name: string;

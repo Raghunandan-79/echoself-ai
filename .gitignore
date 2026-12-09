@@ -25,7 +25,9 @@ yarn-error.log*
 .env
 .env*.local
 
-# app runtime data
+# app runtime data & local python env
 /data/
+/.venv/
+/.pydeps/
 *.tsbuildinfo
 next-env.d.ts

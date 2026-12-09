@@ -1,197 +1,150 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Download,
   Globe,
+  Loader2,
   Lock,
   Mic,
   Play,
-  RefreshCw,
+  ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   Upload,
-  UserCheck,
   Volume2,
 } from "lucide-react";
 import type {
   DgxVoiceClone,
   DgxVoiceCloneLimits,
   DgxVoicePreset,
+  LocalVoiceClone,
   VoiceAvatarProfile,
 } from "@/lib/types";
 
 interface ProfilesTabProps {
   profiles: VoiceAvatarProfile[];
+  localClones: LocalVoiceClone[];
   dgxClones: DgxVoiceClone[];
   dgxLimits?: DgxVoiceCloneLimits;
   dgxPresets: DgxVoicePreset[];
   onChanged: () => void;
+  onLocalClonesChanged: () => void;
   onClonesChanged: () => void;
 }
 
-const QWEN_LANGUAGES = [
-  "english",
-  "chinese",
-  "french",
-  "german",
-  "italian",
-  "japanese",
-  "korean",
-  "portuguese",
-  "russian",
-  "spanish",
-] as const;
+const AVATAR_GRADIENTS = [
+  "from-emerald-400 to-teal-600",
+  "from-sky-400 to-indigo-600",
+  "from-violet-400 to-purple-600",
+  "from-amber-400 to-orange-600",
+  "from-rose-400 to-pink-600",
+];
+
+function formatTimer(sec: number) {
+  const m = Math.floor(sec / 60)
+    .toString()
+    .padStart(2, "0");
+  const s = (sec % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
+}
 
 export default function ProfilesTab({
   profiles,
+  localClones,
   dgxClones,
   dgxLimits,
   dgxPresets,
   onChanged,
+  onLocalClonesChanged,
   onClonesChanged,
 }: ProfilesTabProps) {
-  // --- DGX Voice Cloning Studio (1:1 Qwen3-TTS mirror) ---
-  const [cloneName, setCloneName] = useState("");
-  const [cloneLanguage, setCloneLanguage] = useState<string>("english");
-  const [cloneTranscript, setCloneTranscript] = useState("");
-  const [cloneConsent, setCloneConsent] = useState(false);
-  const [cloneFile, setCloneFile] = useState<File | null>(null);
-  const [cloneRecording, setCloneRecording] = useState(false);
-  const [cloneSubmitting, setCloneSubmitting] = useState(false);
-  const [cloneError, setCloneError] = useState("");
-  const [cloneSuccess, setCloneSuccess] = useState("");
+  // --- Private Laptop Voice Creator ---
+  const [localName, setLocalName] = useState("");
+  const [localLanguage, setLocalLanguage] = useState("english");
+  const [localTranscript, setLocalTranscript] = useState("");
+  const [showTranscriptBox, setShowTranscriptBox] = useState(false);
+  const [localFile, setLocalFile] = useState<File | null>(null);
+  const [localRecording, setLocalRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
+  const [localError, setLocalError] = useState("");
+  const [localSuccess, setLocalSuccess] = useState("");
   const [copiedId, setCopiedId] = useState("");
 
-  // Preview / TTS Sandbox state
-  const [ttsVoice, setTtsVoice] = useState<string>("hf_beta");
-  const [ttsInput, setTtsInput] = useState(
-    "Hello, welcome to EchoSelf AI running live on MIET Jammu DGX infrastructure.",
+  // --- Text-to-Speech Studio ---
+  const [localTtsVoiceId, setLocalTtsVoiceId] = useState<string>("");
+  const [localTtsText, setLocalTtsText] = useState(
+    "Hey there! This is my personal AI voice, generated privately right on my own laptop.",
   );
-  const [ttsLoading, setTtsLoading] = useState(false);
-  const [previewAudioUrl, setPreviewAudioUrl] = useState("");
-  const [previewFileName, setPreviewFileName] = useState("");
-  const [ttsStats, setTtsStats] = useState<{ latencyMs: number; bytes: number; voice: string } | null>(
-    null,
-  );
-  const [sttLoading, setSttLoading] = useState(false);
-  const [sttResult, setSttResult] = useState<{ text: string; latencyMs: number } | null>(null);
-  const [previewError, setPreviewError] = useState("");
+  const [localTtsLoading, setLocalTtsLoading] = useState(false);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState("");
+  const [localPreviewFile, setLocalPreviewFile] = useState("");
+  const [localTtsStats, setLocalTtsStats] = useState<{
+    durationSecs?: number;
+    latencyMs: number;
+  } | null>(null);
+  const [localSttLoading, setLocalSttLoading] = useState(false);
+  const [localSttText, setLocalSttText] = useState("");
+  const [localPreviewErr, setLocalPreviewErr] = useState("");
 
-  const cloneRecRef = useRef<MediaRecorder | null>(null);
-  const cloneChunksRef = useRef<Blob[]>([]);
+  const localRecRef = useRef<MediaRecorder | null>(null);
+  const localChunksRef = useRef<Blob[]>([]);
 
-  // --- Local WAV + Avatar Profile state ---
+  // --- Advanced / Cloud Collapse ---
+  const [showAdvancedDrawer, setShowAdvancedDrawer] = useState(false);
+  const [dgxBusyId, setDgxBusyId] = useState("");
+  const [dgxAudioUrl, setDgxAudioUrl] = useState("");
+  const [dgxError, setDgxError] = useState("");
+  const [presetVoice, setPresetVoice] = useState("hf_beta");
+  const [presetText, setPresetText] = useState("Hello! Testing a standard cloud studio voice.");
+
+  // Room Acoustic Profiler
   const [name, setName] = useState("");
   const [language, setLanguage] = useState("en");
-  const [referenceText, setReferenceText] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
-  const [avatarFile, setAvatarFile] = useState<File | null>(null);
-  const [recording, setRecording] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
 
-  const startMic = async (
-    setRec: (v: boolean) => void,
-    recRef: React.MutableRefObject<MediaRecorder | null>,
-    chunks: React.MutableRefObject<Blob[]>,
-    onFile: (f: File) => void,
-    onErr: (msg: string) => void,
-  ) => {
-    onErr("");
+  useEffect(() => {
+    if (!localRecording) {
+      setRecordSecs(0);
+      return;
+    }
+    const timer = setInterval(() => setRecordSecs((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [localRecording]);
+
+  const startMic = async () => {
+    setLocalError("");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const rec = new MediaRecorder(stream);
-      chunks.current = [];
+      localChunksRef.current = [];
       rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.current.push(ev.data);
+        if (ev.data.size > 0) localChunksRef.current.push(ev.data);
       };
       rec.onstop = () => {
-        const blob = new Blob(chunks.current, { type: "audio/webm" });
-        onFile(new File([blob], `mic_recording_${Date.now()}.webm`, { type: "audio/webm" }));
+        const blob = new Blob(localChunksRef.current, { type: "audio/webm" });
+        setLocalFile(new File([blob], `voice_recording_${Date.now()}.webm`, { type: "audio/webm" }));
         stream.getTracks().forEach((t) => t.stop());
       };
       rec.start();
-      recRef.current = rec;
-      setRec(true);
+      localRecRef.current = rec;
+      setLocalRecording(true);
     } catch {
-      onErr("Microphone permission denied or unavailable.");
+      setLocalError("Please allow microphone access in your browser to record.");
     }
   };
 
-  const handleCloneSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCloneError("");
-    setCloneSuccess("");
-
-    if (!cloneName.trim()) {
-      setCloneError("Voice name is required (max 60 characters).");
-      return;
-    }
-    if (!cloneFile) {
-      setCloneError("Please record or upload an audio file (3-30s, max 10 MB).");
-      return;
-    }
-    if (!cloneConsent) {
-      setCloneError("Consent confirmation is required before cloning a voice.");
-      return;
-    }
-
-    setCloneSubmitting(true);
-    try {
-      const fd = new FormData();
-      fd.set("audio_file", cloneFile);
-      fd.set("name", cloneName.trim());
-      fd.set("consent", "true");
-      fd.set("language", cloneLanguage);
-      if (cloneTranscript.trim()) {
-        fd.set("transcript", cloneTranscript.trim());
-      }
-
-      const res = await fetch("/api/voice/clones", { method: "POST", body: fd });
-      const json = (await res.json()) as {
-        success?: boolean;
-        message?: string;
-        latencyMs?: number;
-        data?: DgxVoiceClone;
-      };
-      if (!res.ok || !json.success || !json.data) {
-        throw new Error(json.message || `HTTP ${res.status}`);
-      }
-
-      setCloneSuccess(
-        `Created ${json.data.voice_id} (${json.data.mode || "full"}, ${json.data.duration_secs}s) in ${json.latencyMs} ms`,
-      );
-      setCloneName("");
-      setCloneTranscript("");
-      setCloneFile(null);
-      setCloneConsent(false);
-      setTtsVoice(json.data.voice_id);
-      onClonesChanged();
-    } catch (err) {
-      setCloneError(err instanceof Error ? err.message : "Failed to create voice avatar");
-    } finally {
-      setCloneSubmitting(false);
-    }
-  };
-
-  const handleToggleShare = async (voice: DgxVoiceClone) => {
-    const res = await fetch("/api/voice/clones", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ voiceId: voice.voice_id, shared: !voice.shared }),
-    });
-    if (res.ok) onClonesChanged();
-  };
-
-  const handleDeleteClone = async (voiceId: string) => {
-    const res = await fetch(`/api/voice/clones?id=${encodeURIComponent(voiceId)}`, {
-      method: "DELETE",
-    });
-    if (res.ok) onClonesChanged();
+  const stopMic = () => {
+    localRecRef.current?.stop();
+    setLocalRecording(false);
   };
 
   const handleCopyId = async (id: string) => {
@@ -200,111 +153,175 @@ export default function ProfilesTab({
     setTimeout(() => setCopiedId(""), 1500);
   };
 
-  const handleSynthesizePreview = async (voiceOverride?: string, textOverride?: string) => {
-    const voice = voiceOverride || ttsVoice;
-    const input = (textOverride || ttsInput).trim();
-    if (!input) return;
-    if (voiceOverride) setTtsVoice(voiceOverride);
+  const handleLocalCloneSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError("");
+    setLocalSuccess("");
+    if (!localName.trim()) {
+      setLocalError("Give your voice a name first.");
+      return;
+    }
+    if (!localFile) {
+      setLocalError("Record your voice or upload an audio clip first.");
+      return;
+    }
 
-    setTtsLoading(true);
-    setPreviewError("");
-    setSttResult(null);
+    setLocalSubmitting(true);
     try {
-      const res = await fetch("/api/voice/tts", {
+      const fd = new FormData();
+      fd.set("audio_file", localFile);
+      fd.set("name", localName.trim());
+      fd.set("language", localLanguage);
+      if (localTranscript.trim()) fd.set("transcript", localTranscript.trim());
+
+      const res = await fetch("/api/local-voice/clones", { method: "POST", body: fd });
+      const json = (await res.json()) as {
+        success?: boolean;
+        message?: string;
+        data?: LocalVoiceClone;
+      };
+      if (!res.ok || !json.success || !json.data) {
+        throw new Error(json.message || "Could not create voice");
+      }
+
+      setLocalSuccess(`"${json.data.name}" is ready to use privately on your laptop.`);
+      setLocalName("");
+      setLocalTranscript("");
+      setLocalFile(null);
+      setLocalTtsVoiceId(json.data.voice_id);
+      onLocalClonesChanged();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Could not save voice");
+    } finally {
+      setLocalSubmitting(false);
+    }
+  };
+
+  const handleDeleteLocalClone = async (voiceId: string) => {
+    const res = await fetch(`/api/local-voice/clones?id=${encodeURIComponent(voiceId)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) onLocalClonesChanged();
+  };
+
+  const handleLocalTts = async (overrideId?: string) => {
+    const voiceId = overrideId || localTtsVoiceId || localClones[0]?.voice_id;
+    const input = localTtsText.trim();
+    if (!voiceId) {
+      setLocalPreviewErr("Add a voice on the left first.");
+      return;
+    }
+    if (!input) return;
+    if (overrideId) setLocalTtsVoiceId(overrideId);
+
+    setLocalTtsLoading(true);
+    setLocalPreviewErr("");
+    setLocalSttText("");
+    try {
+      const res = await fetch("/api/local-voice/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input, voice }),
+        body: JSON.stringify({ input, voiceId }),
       });
       const json = (await res.json()) as {
         success?: boolean;
         message?: string;
         audioUrl?: string;
         fileName?: string;
-        bytes?: number;
+        durationSecs?: number;
         latencyMs?: number;
       };
       if (!res.ok || !json.success || !json.audioUrl) {
-        throw new Error(json.message || "TTS failed");
+        throw new Error(json.message || "Could not generate speech");
       }
-      setPreviewAudioUrl(json.audioUrl);
-      setPreviewFileName(json.fileName || "");
-      setTtsStats({
-        latencyMs: json.latencyMs ?? 0,
-        bytes: json.bytes ?? 0,
-        voice,
-      });
+      setLocalPreviewUrl(json.audioUrl);
+      setLocalPreviewFile(json.fileName || "");
+      setLocalTtsStats({ durationSecs: json.durationSecs, latencyMs: json.latencyMs ?? 0 });
     } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : "TTS error");
+      setLocalPreviewErr(err instanceof Error ? err.message : "Speech generation failed");
     } finally {
-      setTtsLoading(false);
+      setLocalTtsLoading(false);
     }
   };
 
-  const handleVerifyStt = async () => {
-    if (!previewFileName) return;
-    setSttLoading(true);
-    setPreviewError("");
+  const handleLocalStt = async () => {
+    if (!localPreviewFile) return;
+    setLocalSttLoading(true);
     try {
-      const isIndic = /^(hi_|doi_|ur_|ks_)/.test(ttsStats?.voice || ttsVoice);
-      const lang = ttsStats?.voice?.startsWith("hi_")
-        ? "hi"
-        : ttsStats?.voice?.startsWith("doi_")
-          ? "doi"
-          : ttsStats?.voice?.startsWith("ur_")
-            ? "ur"
-            : ttsStats?.voice?.startsWith("ks_")
-              ? "ks"
-              : undefined;
-      const res = await fetch("/api/voice/stt", {
+      const res = await fetch("/api/local-voice/stt", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: previewFileName,
-          backend: isIndic ? "indic" : "whisper",
-          language: lang,
-        }),
+        body: JSON.stringify({ fileName: localPreviewFile }),
       });
-      const json = (await res.json()) as {
-        success?: boolean;
-        message?: string;
-        text?: string;
-        latencyMs?: number;
-      };
-      if (!res.ok || !json.success) {
-        throw new Error(json.message || "STT failed");
-      }
-      setSttResult({ text: json.text || "", latencyMs: json.latencyMs ?? 0 });
-    } catch (err) {
-      setPreviewError(err instanceof Error ? err.message : "STT verification error");
+      const json = (await res.json()) as { success?: boolean; text?: string };
+      if (res.ok && json.success) setLocalSttText(json.text || "");
     } finally {
-      setSttLoading(false);
+      setLocalSttLoading(false);
     }
   };
 
-  const handleLocalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      setError("Profile name is required.");
-      return;
+  // --- Cloud Cleanup / Optional Actions ---
+  const handleDeleteDgx = async (voiceId: string) => {
+    setDgxBusyId(voiceId);
+    try {
+      const res = await fetch(`/api/voice/clones?id=${encodeURIComponent(voiceId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) onClonesChanged();
+    } finally {
+      setDgxBusyId("");
     }
+  };
+
+  const handleToggleDgxShare = async (voice: DgxVoiceClone) => {
+    setDgxBusyId(voice.voice_id);
+    try {
+      const res = await fetch("/api/voice/clones", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voiceId: voice.voice_id, shared: !voice.shared }),
+      });
+      if (res.ok) onClonesChanged();
+    } finally {
+      setDgxBusyId("");
+    }
+  };
+
+  const handleTestPreset = async (voice: string, input: string) => {
+    setDgxBusyId(voice);
+    setDgxError("");
+    try {
+      const res = await fetch("/api/voice/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input, voice }),
+      });
+      const json = (await res.json()) as { success?: boolean; message?: string; audioUrl?: string };
+      if (!res.ok || !json.success || !json.audioUrl) {
+        throw new Error(json.message || "Cloud voice unavailable right now");
+      }
+      setDgxAudioUrl(json.audioUrl);
+    } catch (err) {
+      setDgxError(err instanceof Error ? err.message : "Cloud voice failed");
+    } finally {
+      setDgxBusyId("");
+    }
+  };
+
+  const handleAcousticSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
     setSubmitting(true);
     setError("");
     try {
       const fd = new FormData();
       fd.set("name", name.trim());
       fd.set("language", language);
-      fd.set("referenceText", referenceText.trim());
       if (audioFile) fd.set("audio", audioFile);
-      if (avatarFile) fd.set("avatar", avatarFile);
-
       const res = await fetch("/api/profiles", { method: "POST", body: fd });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || "Failed to save profile");
-
+      if (!res.ok) throw new Error("Failed to analyze sample");
       setName("");
-      setReferenceText("");
       setAudioFile(null);
-      setAvatarFile(null);
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
@@ -313,530 +330,515 @@ export default function ProfilesTab({
     }
   };
 
-  const handleDeleteLocal = async (id: string) => {
-    await fetch(`/api/profiles?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    onChanged();
-  };
-
-  const ownedClones = dgxClones.filter((v) => v.is_owner);
-  const maxClones = dgxLimits?.max_voices_per_owner ?? 5;
+  const ownedDgx = dgxClones.filter((v) => v.is_owner);
 
   return (
     <div className="space-y-8">
-      {/* SECTION 1: 1:1 DGX Voice Cloning Studio (Qwen3-TTS) */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <form
-          onSubmit={handleCloneSubmit}
-          className="space-y-4 rounded-xl border border-violet-500/30 bg-slate-900/80 p-5 lg:col-span-5"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-              <Mic className="h-4 w-4 text-violet-400" />
-              DGX Voice Cloning Studio (Qwen3-TTS)
-            </h2>
-            <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-              {ownedClones.length} / {maxClones} Private Slots
-            </span>
-          </div>
-          <p className="text-xs text-slate-400">
-            Replicates <code>POST /gateway/voice/clones</code>. Upload 3–30s clear single-speaker
-            audio (8–15s best, max 10 MB) to mint a <code>vc_...</code> voice ID. Speaks English + 9
-            languages (not Hindi).
+      {/* Page Hero */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-white">My Voices</h2>
+          <p className="mt-1 text-sm text-slate-400">
+            Create unlimited private voice clones right on your laptop—nothing is ever uploaded to
+            external servers.
           </p>
+        </div>
+        <div className="flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-medium text-emerald-300">
+          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+          100% Private · Stored Locally
+        </div>
+      </div>
+
+      {/* Main 2-Column Creator Workspace */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Left Card: Create Voice */}
+        <form
+          onSubmit={handleLocalCloneSubmit}
+          className="space-y-5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-6 shadow-xl shadow-black/20 lg:col-span-5"
+        >
+          <div>
+            <h3 className="text-base font-semibold text-white">Clone a New Voice</h3>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Record 8–15 seconds of clear speech or upload an audio clip.
+            </p>
+          </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Voice name (max 60)
-              </label>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">Voice Name</label>
               <input
-                value={cloneName}
+                value={localName}
                 maxLength={60}
-                onChange={(e) => setCloneName(e.target.value)}
-                placeholder="e.g., Interviewer - Priya"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+                onChange={(e) => setLocalName(e.target.value)}
+                placeholder="e.g., My Studio Voice"
+                className="w-full rounded-xl border border-white/[0.08] bg-black/30 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500/60 focus:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">Language</label>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">Language</label>
               <select
-                value={cloneLanguage}
-                onChange={(e) => setCloneLanguage(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm capitalize text-slate-100"
+                value={localLanguage}
+                onChange={(e) => setLocalLanguage(e.target.value)}
+                className="w-full rounded-xl border border-white/[0.08] bg-black/30 px-2.5 py-2.5 text-sm text-white focus:border-emerald-500/60 focus:outline-none"
               >
-                {QWEN_LANGUAGES.map((lang) => (
-                  <option key={lang} value={lang}>
-                    {lang}
-                  </option>
-                ))}
+                <option value="english">English</option>
+                <option value="hindi">Hindi</option>
+                <option value="multilingual">Other</option>
               </select>
             </div>
           </div>
 
-          <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-300">
-                Recording (3–30s, max 10 MB · wav/mp3/webm/m4a)
-              </span>
-              {!cloneRecording ? (
+          {/* Record or Upload Box */}
+          <div className="space-y-3 rounded-2xl border border-dashed border-white/[0.14] bg-black/25 p-4 text-center">
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {!localRecording ? (
                 <button
                   type="button"
-                  onClick={() =>
-                    startMic(
-                      setCloneRecording,
-                      cloneRecRef,
-                      cloneChunksRef,
-                      setCloneFile,
-                      setCloneError,
-                    )
-                  }
-                  className="flex items-center gap-1 rounded bg-rose-600/20 px-2 py-1 text-xs text-rose-300 hover:bg-rose-600/30"
+                  onClick={startMic}
+                  className="flex items-center gap-2 rounded-full bg-rose-500/15 px-4 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/25"
                 >
-                  <Mic className="h-3 w-3" /> Record Mic
+                  <Mic className="h-3.5 w-3.5" /> Record with Mic
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    cloneRecRef.current?.stop();
-                    setCloneRecording(false);
-                  }}
-                  className="flex items-center gap-1 rounded bg-rose-600 px-2 py-1 text-xs text-white"
+                  onClick={stopMic}
+                  className="flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-500/25"
                 >
-                  <Square className="h-3 w-3" /> Stop
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                  Stop ({formatTimer(recordSecs)})
                 </button>
               )}
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/[0.1]">
+                <Upload className="h-3.5 w-3.5" /> Upload Audio
+                <input
+                  type="file"
+                  accept=".wav,.mp3,.m4a,.ogg,.webm,.flac,.opus,.aac,audio/*"
+                  onChange={(e) => setLocalFile(e.target.files?.[0] || null)}
+                  className="hidden"
+                />
+              </label>
             </div>
-            <input
-              type="file"
-              accept=".wav,.mp3,.m4a,.ogg,.webm,.flac,.opus,.aac,audio/*"
-              onChange={(e) => setCloneFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-xs file:text-slate-200"
-            />
-            {cloneFile && (
-              <p className="text-[11px] text-emerald-400">
-                Ready: {cloneFile.name} ({(cloneFile.size / 1024).toFixed(1)} KB)
-              </p>
-            )}
+
+            <p className="text-[11px] text-slate-400">
+              {localFile ? (
+                <span className="font-medium text-emerald-400">
+                  Selected: {localFile.name} ({(localFile.size / 1024).toFixed(0)} KB)
+                </span>
+              ) : (
+                "WAV, MP3, M4A, or WebM · Quiet room works best"
+              )}
+            </p>
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Transcript (optional, up to 600 chars — auto-transcribed via Whisper if omitted)
-            </label>
-            <textarea
-              rows={2}
-              maxLength={600}
-              value={cloneTranscript}
-              onChange={(e) => setCloneTranscript(e.target.value)}
-              placeholder="Optional exact words spoken in the recording..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
-            />
+            <button
+              type="button"
+              onClick={() => setShowTranscriptBox((s) => !s)}
+              className="text-xs text-slate-400 hover:text-slate-200"
+            >
+              {showTranscriptBox ? "− Hide custom transcript" : "+ Add spoken transcript (optional)"}
+            </button>
+            {showTranscriptBox && (
+              <textarea
+                rows={2}
+                value={localTranscript}
+                onChange={(e) => setLocalTranscript(e.target.value)}
+                placeholder="Optional—if left blank, EchoSelf transcribes your clip automatically on your laptop."
+                className="mt-2 w-full rounded-xl border border-white/[0.08] bg-black/30 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+              />
+            )}
           </div>
 
-          <label className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/50 p-2.5 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={cloneConsent}
-              onChange={(e) => setCloneConsent(e.target.checked)}
-              className="mt-0.5 rounded border-slate-700 bg-slate-950"
-            />
-            <span>
-              I confirm the speaker agreed to have their voice cloned, and I am not cloning a public
-              figure or anyone without permission. (<code>consent=&quot;true&quot;</code>)
-            </span>
-          </label>
-
-          {cloneError && <p className="text-xs text-rose-400">{cloneError}</p>}
-          {cloneSuccess && <p className="text-xs text-emerald-400">{cloneSuccess}</p>}
+          {localError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 px-3.5 py-2 text-xs text-rose-300">
+              {localError}
+            </div>
+          )}
+          {localSuccess && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-300">
+              {localSuccess}
+            </div>
+          )}
 
           <button
             type="submit"
-            disabled={cloneSubmitting || ownedClones.length >= maxClones}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+            disabled={localSubmitting}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-50"
           >
-            <Upload className="h-4 w-4" />
-            {cloneSubmitting
-              ? "Cloning on DGX (Qwen3-TTS)..."
-              : ownedClones.length >= maxClones
-                ? "5 / 5 Voice Limit Reached (Delete one first)"
-                : "Create voice avatar"}
+            {localSubmitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Saving Voice Profile...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" />
+                Save Private Voice
+              </>
+            )}
           </button>
         </form>
 
-        <div className="space-y-4 lg:col-span-7">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-white">
-                Your voice avatars ({ownedClones.length} / {maxClones}) &amp; Shared DGX Voices
+        {/* Right Column: Library + Text-to-Speech Generator */}
+        <div className="space-y-6 lg:col-span-7">
+          {/* Text to Speech Generator */}
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-6 shadow-xl shadow-black/20">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-base font-semibold text-white">
+                <Volume2 className="h-4 w-4 text-emerald-400" />
+                Text to Speech
               </h3>
-              <button
-                type="button"
-                onClick={onClonesChanged}
-                className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+              <select
+                value={localTtsVoiceId || localClones[0]?.voice_id || ""}
+                onChange={(e) => setLocalTtsVoiceId(e.target.value)}
+                className="rounded-full border border-white/[0.1] bg-black/40 px-3.5 py-1.5 text-xs font-medium text-white focus:border-emerald-500/50 focus:outline-none"
               >
-                <RefreshCw className="h-3 w-3" /> Refresh
-              </button>
+                {localClones.length === 0 ? (
+                  <option value="">No voices added yet</option>
+                ) : (
+                  localClones.map((c) => (
+                    <option key={c.voice_id} value={c.voice_id}>
+                      {c.name}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
 
-            {ttsLoading && (
-              <div className="mb-3 rounded-lg border border-blue-500/30 bg-blue-950/30 px-3 py-2 text-xs text-blue-200">
-                Synthesizing preview audio for <code>{ttsVoice}</code> on DGX...
+            <textarea
+              rows={3}
+              value={localTtsText}
+              onChange={(e) => setLocalTtsText(e.target.value)}
+              placeholder="Type or paste any text to hear your cloned voice speak..."
+              className="w-full rounded-xl border border-white/[0.08] bg-black/30 px-4 py-3 text-sm leading-relaxed text-white placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
+            />
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={localTtsLoading || localClones.length === 0}
+                  onClick={() => handleLocalTts()}
+                  className="flex items-center gap-2 rounded-full bg-white px-5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-slate-200 disabled:opacity-40"
+                >
+                  {localTtsLoading ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Generating Audio...
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      Generate Speech
+                    </>
+                  )}
+                </button>
+
+                {localPreviewFile && (
+                  <button
+                    type="button"
+                    disabled={localSttLoading}
+                    onClick={handleLocalStt}
+                    className="rounded-full border border-white/[0.1] bg-white/[0.04] px-3.5 py-2 text-xs text-slate-300 hover:bg-white/[0.08]"
+                  >
+                    {localSttLoading ? "Checking..." : "Check Clarity"}
+                  </button>
+                )}
               </div>
+
+              {localTtsStats && (
+                <span className="text-xs text-slate-400">
+                  {localTtsStats.durationSecs ? `${localTtsStats.durationSecs}s audio` : "Ready"} ·{" "}
+                  {(localTtsStats.latencyMs / 1000).toFixed(1)}s
+                </span>
+              )}
+            </div>
+
+            {localPreviewErr && (
+              <p className="mt-2.5 text-xs text-rose-400">{localPreviewErr}</p>
             )}
-            {previewError && (
-              <div className="mb-3 rounded-lg border border-rose-500/40 bg-rose-950/30 px-3 py-2 text-xs text-rose-300">
-                TTS Preview Error: {previewError}
+
+            {localPreviewUrl && (
+              <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <audio controls src={localPreviewUrl} className="h-9 flex-1" />
+                <a
+                  href={localPreviewUrl}
+                  download
+                  className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download
+                </a>
               </div>
             )}
 
-            {dgxClones.length === 0 ? (
-              <p className="py-4 text-center text-xs text-slate-400">
-                No DGX cloned voices loaded (check DGX connection or time &lt; 18:00 IST).
+            {localSttText && (
+              <p className="mt-2.5 text-xs text-slate-300">
+                <span className="text-emerald-400">Heard clearly:</span> &ldquo;{localSttText}
+                &rdquo;
               </p>
+            )}
+          </div>
+
+          {/* Saved Voices List */}
+          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
+            <h3 className="mb-3 text-sm font-semibold text-white">
+              Your Saved Voices ({localClones.length})
+            </h3>
+
+            {localClones.length === 0 ? (
+              <div className="rounded-xl border border-white/[0.05] bg-black/20 p-6 text-center text-xs text-slate-400">
+                No private voices yet. Record or upload a short clip on the left to get started.
+              </div>
             ) : (
               <div className="space-y-2.5">
-                {dgxClones.map((v) => (
-                  <div
-                    key={v.voice_id}
-                    className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-white">{v.name}</span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] capitalize text-slate-300">
-                          {v.language} · {v.duration_secs ?? "?"}s
-                        </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[11px] ${
-                            v.mode === "timbre-only"
-                              ? "bg-amber-500/15 text-amber-300"
-                              : "bg-emerald-500/15 text-emerald-300"
-                          }`}
+                {localClones.map((v, idx) => {
+                  const grad = AVATAR_GRADIENTS[idx % AVATAR_GRADIENTS.length];
+                  const initial = (v.name || "V").charAt(0).toUpperCase();
+                  return (
+                    <div
+                      key={v.voice_id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/25 p-3.5 transition hover:border-white/[0.14]"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${grad} text-sm font-bold text-slate-950`}
                         >
-                          mode: {v.mode || "full"}
-                        </span>
-                        {v.shared && (
-                          <span className="flex items-center gap-1 rounded bg-blue-500/15 px-1.5 py-0.5 text-[11px] text-blue-300">
-                            <Globe className="h-3 w-3" />
-                            {v.is_owner ? "Shared by you" : "Shared"}
-                          </span>
-                        )}
+                          {initial}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-white">{v.name}</span>
+                            <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] capitalize text-slate-300">
+                              {v.language} · {v.duration_secs ?? "—"}s
+                            </span>
+                          </div>
+                          {v.transcript ? (
+                            <p className="mt-0.5 line-clamp-1 max-w-md text-xs text-slate-400">
+                              &ldquo;{v.transcript}&rdquo;
+                            </p>
+                          ) : (
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              Saved privately on this laptop
+                            </p>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleSynthesizePreview(v.voice_id)}
-                          disabled={ttsLoading}
-                          className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-emerald-300 hover:bg-slate-700"
+                          onClick={() => handleLocalTts(v.voice_id)}
+                          disabled={localTtsLoading}
+                          className="flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25"
                         >
-                          <Play className="h-3 w-3" /> Preview
+                          <Play className="h-3 w-3 fill-current" /> Speak
                         </button>
                         <button
                           type="button"
                           onClick={() => handleCopyId(v.voice_id)}
-                          className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-[11px] text-slate-300 hover:bg-slate-700"
+                          title="Copy Voice ID"
+                          className="rounded-full p-2 text-slate-400 hover:bg-white/[0.07] hover:text-white"
                         >
                           {copiedId === v.voice_id ? (
-                            <Check className="h-3 w-3 text-emerald-400" />
+                            <Check className="h-3.5 w-3.5 text-emerald-400" />
                           ) : (
-                            <Copy className="h-3 w-3" />
+                            <Copy className="h-3.5 w-3.5" />
                           )}
-                          {v.voice_id}
                         </button>
-                        {v.is_owner && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleShare(v)}
-                              className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                            >
-                              {v.shared ? <Lock className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
-                              {v.shared ? "Stop sharing" : "Share"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteClone(v.voice_id)}
-                              className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                              title="Delete clone permanently"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLocalClone(v.voice_id)}
+                          title="Delete Voice"
+                          className="rounded-full p-2 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
-                    {v.transcript && (
-                      <p className="mt-1.5 text-[11px] text-slate-400">
-                        <span className="text-slate-500">[{v.transcript_source || "transcript"}]</span>{" "}
-                        &ldquo;{v.transcript}&rdquo;
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Quick DGX TTS + STT Latency Tester */}
-          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-            <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold text-white">
-              <Volume2 className="h-4 w-4 text-emerald-400" />
-              DGX TTS &amp; STT Latency Sandbox (Cloned / Kokoro / Indic)
-            </h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <select
-                value={ttsVoice}
-                onChange={(e) => setTtsVoice(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100"
-              >
-                {dgxClones.map((c) => (
-                  <option key={c.voice_id} value={c.voice_id}>
-                    Clone: {c.name} ({c.voice_id})
-                  </option>
-                ))}
-                {dgxPresets.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.backend.toUpperCase()}: {p.label || p.name || p.id} ({p.id})
-                  </option>
-                ))}
-              </select>
-              <input
-                value={ttsInput}
-                maxLength={1500}
-                onChange={(e) => setTtsInput(e.target.value)}
-                placeholder="Text to speak (max 1500 chars)..."
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 sm:col-span-2"
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={ttsLoading}
-                onClick={() => handleSynthesizePreview()}
-                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-              >
-                {ttsLoading ? "Synthesizing on DGX..." : "Synthesize Speech (/voice/tts)"}
-              </button>
-              {previewFileName && (
-                <button
-                  type="button"
-                  disabled={sttLoading}
-                  onClick={handleVerifyStt}
-                  className="rounded-lg border border-cyan-500/40 bg-cyan-950/40 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-900/50 disabled:opacity-50"
-                >
-                  {sttLoading ? "Transcribing..." : "Verify with DGX STT (/voice/stt)"}
-                </button>
-              )}
-              {ttsStats && (
-                <span className="text-[11px] text-slate-300">
-                  Generated in <strong>{ttsStats.latencyMs} ms</strong> ({Math.round(ttsStats.bytes / 1024)} KB)
-                </span>
-              )}
-            </div>
-            {previewError && <p className="mt-2 text-xs text-rose-400">{previewError}</p>}
-            {previewAudioUrl && (
-              <audio controls src={previewAudioUrl} className="mt-3 h-8 w-full" />
-            )}
-            {sttResult && (
-              <div className="mt-2 rounded border border-slate-800 bg-slate-950 p-2 text-xs text-slate-300">
-                <strong className="text-cyan-400">STT ({sttResult.latencyMs} ms):</strong> &ldquo;
-                {sttResult.text}&rdquo;
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
-      </section>
+      </div>
 
-      {/* SECTION 2: Local Acoustic WAV & Avatar Profile Manager */}
-      <section className="grid grid-cols-1 gap-6 border-t border-slate-800 pt-6 lg:grid-cols-12">
-        <form
-          onSubmit={handleLocalSubmit}
-          className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/70 p-5 lg:col-span-5"
+      {/* Discreet Bottom Drawer: College Cloud Voices & Room Mic Check */}
+      <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02]">
+        <button
+          type="button"
+          onClick={() => setShowAdvancedDrawer((s) => !s)}
+          className="flex w-full items-center justify-between px-5 py-4 text-left"
         >
-          <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-            <UserCheck className="h-4 w-4 text-emerald-400" />
-            Local Acoustic &amp; Avatar Reference Profile
-          </h2>
-          <p className="text-xs text-slate-400">
-            Computes RMS, peak dB &amp; noise-floor DSP preset from local <code>.wav</code> files and
-            stores avatar portraits for Vision analysis.
-          </p>
-
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-300">Profile Name</label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Raghu Presenter"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">Language</label>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-slate-100"
-              >
-                <option value="en">English</option>
-                <option value="hi">Hindi</option>
-                <option value="es">Spanish</option>
-                <option value="ja">Japanese</option>
-              </select>
-            </div>
-          </div>
-
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Exact Reference Transcript
-            </label>
-            <textarea
-              rows={2}
-              value={referenceText}
-              onChange={(e) => setReferenceText(e.target.value)}
-              placeholder="Word-for-word transcript of the uploaded WAV sample..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
-            />
+            <span className="text-xs font-semibold text-slate-300">
+              Advanced: College Cloud Voices ({ownedDgx.length}/{dgxLimits?.max_voices_per_owner ?? 5}) &amp; Room Mic Check
+            </span>
+            <p className="text-[11px] text-slate-500">
+              Manage or remove previously uploaded voices from the college server, or test standard
+              preset voices.
+            </p>
           </div>
-
-          <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-300">
-                Voice Sample (WAV recommended for acoustic analysis)
-              </span>
-              {!recording ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    startMic(setRecording, recorderRef, chunksRef, setAudioFile, setError)
-                  }
-                  className="flex items-center gap-1 rounded bg-rose-600/20 px-2 py-1 text-xs text-rose-300 hover:bg-rose-600/30"
-                >
-                  <Mic className="h-3 w-3" /> Record
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    recorderRef.current?.stop();
-                    setRecording(false);
-                  }}
-                  className="flex items-center gap-1 rounded bg-rose-600 px-2 py-1 text-xs text-white"
-                >
-                  <Square className="h-3 w-3" /> Stop
-                </button>
-              )}
-            </div>
-            <input
-              type="file"
-              accept="audio/*"
-              onChange={(e) => setAudioFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-xs file:text-slate-200"
-            />
-            {audioFile && <p className="text-[11px] text-emerald-400">Selected: {audioFile.name}</p>}
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Avatar Reference Image or 10–15s MP4 Video
-            </label>
-            <input
-              type="file"
-              accept="image/*,video/mp4"
-              onChange={(e) => setAvatarFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-xs file:text-slate-200"
-            />
-            {avatarFile && (
-              <p className="mt-1 text-[11px] text-blue-400">Selected: {avatarFile.name}</p>
-            )}
-          </div>
-
-          {error && <p className="text-xs text-rose-400">{error}</p>}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Upload className="h-4 w-4" />
-            {submitting ? "Analyzing & Saving..." : "Save & Analyze Profile"}
-          </button>
-        </form>
-
-        <div className="space-y-3 lg:col-span-7">
-          {profiles.length === 0 ? (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
-              No local WAV/Avatar profiles saved yet. Upload a PCM <code>.wav</code> sample to run
-              automatic room-noise &amp; DSP matching analysis.
-            </div>
+          {showAdvancedDrawer ? (
+            <ChevronUp className="h-4 w-4 text-slate-400" />
           ) : (
-            profiles.map((p) => (
-              <div
-                key={p.id}
-                className="rounded-xl border border-slate-800 bg-slate-900/70 p-4"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    {p.avatarFileName && !p.avatarFileName.endsWith(".mp4") && (
-                      <img
-                        src={`/api/uploads/${p.avatarFileName}`}
-                        alt={p.name}
-                        className="h-12 w-12 rounded-lg border border-slate-700 object-cover"
-                      />
-                    )}
-                    <div>
-                      <h3 className="text-sm font-semibold text-white">
-                        {p.name}{" "}
-                        <span className="ml-1 rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
-                          {p.language}
-                        </span>
-                      </h3>
-                      {p.referenceText && (
-                        <p className="mt-1 text-xs text-slate-400">&ldquo;{p.referenceText}&rdquo;</p>
-                      )}
-                    </div>
+            <ChevronDown className="h-4 w-4 text-slate-400" />
+          )}
+        </button>
+
+        {showAdvancedDrawer && (
+          <div className="space-y-6 border-t border-white/[0.06] p-5">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="space-y-3">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Voices Currently on College DGX Server
+                </h4>
+                {dgxClones.length === 0 ? (
+                  <p className="text-xs text-slate-500">No cloud voices found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {dgxClones.map((v) => (
+                      <div
+                        key={v.voice_id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-black/25 px-3.5 py-2.5 text-xs"
+                      >
+                        <div>
+                          <span className="font-medium text-white">{v.name}</span>
+                          <span className="ml-2 text-[11px] text-slate-500">
+                            {v.language} · {v.duration_secs}s
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={dgxBusyId === v.voice_id}
+                            onClick={() =>
+                              handleTestPreset(
+                                v.voice_id,
+                                "Testing cloud voice preview from EchoSelf Studio.",
+                              )
+                            }
+                            className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.12]"
+                          >
+                            Preview
+                          </button>
+                          {v.is_owner && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={dgxBusyId === v.voice_id}
+                                onClick={() => handleToggleDgxShare(v)}
+                                className="flex items-center gap-1 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-slate-300"
+                              >
+                                {v.shared ? (
+                                  <Lock className="h-3 w-3" />
+                                ) : (
+                                  <Globe className="h-3 w-3" />
+                                )}
+                                {v.shared ? "Private" : "Share"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={dgxBusyId === v.voice_id}
+                                onClick={() => handleDeleteDgx(v.voice_id)}
+                                className="flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-500/25"
+                              >
+                                <Trash2 className="h-3 w-3" /> Remove from Cloud
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteLocal(p.id)}
-                    className="rounded p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Standard Cloud Preset Voices
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={presetVoice}
+                      onChange={(e) => setPresetVoice(e.target.value)}
+                      className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-1.5 text-xs text-white"
+                    >
+                      {dgxPresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label || p.name || p.id}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={presetText}
+                      onChange={(e) => setPresetText(e.target.value)}
+                      className="min-w-[180px] flex-1 rounded-xl border border-white/[0.08] bg-black/40 px-3 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleTestPreset(presetVoice, presetText)}
+                      className="rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+                    >
+                      Play Preset
+                    </button>
+                  </div>
+                  {dgxError && <p className="text-xs text-rose-400">{dgxError}</p>}
+                  {dgxAudioUrl && <audio controls src={dgxAudioUrl} className="h-8 w-full" />}
                 </div>
 
-                {p.audioFileName && (
-                  <audio
-                    controls
-                    src={`/api/uploads/${p.audioFileName}`}
-                    className="mt-3 h-8 w-full"
-                  />
-                )}
-
-                {p.wavAnalysis && (
-                  <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
-                    <div className="font-semibold text-emerald-400">
-                      Server-Side Acoustic Analysis
-                    </div>
-                    <p className="mt-1 text-slate-300">{p.wavAnalysis.recommendedDsp.summary}</p>
-                    {p.wavAnalysis.isWav && (
-                      <div className="mt-2 grid grid-cols-4 gap-2 text-[11px] text-slate-400">
-                        <span>Duration: {p.wavAnalysis.durationSec}s</span>
-                        <span>Rate: {p.wavAnalysis.sampleRate} Hz</span>
-                        <span>RMS: {p.wavAnalysis.rmsDb} dB</span>
-                        <span>Noise: {p.wavAnalysis.estimatedNoiseFloorDb} dB</span>
-                      </div>
-                    )}
+                <form onSubmit={handleAcousticSubmit} className="space-y-2 pt-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Room Mic Acoustic Check (WAV)
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Room profile name"
+                      className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-1.5 text-xs text-white"
+                    />
+                    <select
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="en">EN</option>
+                      <option value="hi">HI</option>
+                    </select>
+                    <input
+                      type="file"
+                      accept=".wav,audio/*"
+                      onChange={(e) => setAudioFile(e.target.files?.[0] || null)}
+                      className="text-xs text-slate-400 file:mr-2 file:rounded-full file:border-0 file:bg-white/10 file:px-3 file:py-1 file:text-xs file:text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="rounded-full bg-white/10 px-3.5 py-1.5 text-xs text-white hover:bg-white/20"
+                    >
+                      {submitting ? "Checking..." : "Analyze"}
+                    </button>
                   </div>
-                )}
+                  {error && <p className="text-xs text-rose-400">{error}</p>}
+                  {profiles.map((p) => (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2 text-xs text-slate-300"
+                    >
+                      <strong>{p.name}:</strong>{" "}
+                      {p.wavAnalysis?.recommendedDsp.summary || "Saved locally"}
+                    </div>
+                  ))}
+                </form>
               </div>
-            ))
-          )}
-        </div>
-      </section>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

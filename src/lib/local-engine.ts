@@ -1,0 +1,191 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const LOCAL_VOICE_URL = (process.env.LOCAL_VOICE_URL || "http://127.0.0.1:8787").replace(/\/+$/, "");
+
+function resolvePythonExecutable(): string {
+  if (process.env.LOCAL_PYTHON_PATH && fs.existsSync(process.env.LOCAL_PYTHON_PATH)) {
+    return process.env.LOCAL_PYTHON_PATH;
+  }
+  const winCandidate = path.join(
+    process.env.LOCALAPPDATA || "",
+    "Programs",
+    "Python",
+    "Python312",
+    "python.exe",
+  );
+  if (fs.existsSync(winCandidate)) return winCandidate;
+  return "python";
+}
+
+async function pingLocalEngine(): Promise<boolean> {
+  try {
+    const res = await fetch(`${LOCAL_VOICE_URL}/health`, {
+      signal: AbortSignal.timeout(1200),
+      cache: "no-store",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureLocalVoiceEngine(): Promise<{ ok: boolean; error?: string }> {
+  if (await pingLocalEngine()) {
+    return { ok: true };
+  }
+
+  const scriptPath = path.join(process.cwd(), "python", "local_voice_server.py");
+  if (!fs.existsSync(scriptPath)) {
+    return { ok: false, error: "python/local_voice_server.py missing" };
+  }
+
+  const py = resolvePythonExecutable();
+  const child = spawn(/*turbopackIgnore: true*/ py, [scriptPath], {
+    cwd: process.cwd(),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 400));
+    if (await pingLocalEngine()) {
+      return { ok: true };
+    }
+  }
+  return { ok: false, error: "Local voice engine failed to start on http://127.0.0.1:8787" };
+}
+
+export async function getLocalEngineHealth(): Promise<{
+  ok: boolean;
+  engine?: string;
+  chatterbox_loaded?: boolean;
+  whisper_loaded?: boolean;
+}> {
+  try {
+    const res = await fetch(`${LOCAL_VOICE_URL}/health`, {
+      signal: AbortSignal.timeout(1200),
+      cache: "no-store",
+    });
+    if (!res.ok) return { ok: false };
+    return (await res.json()) as {
+      ok: boolean;
+      engine?: string;
+      chatterbox_loaded?: boolean;
+      whisper_loaded?: boolean;
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function embedLocalVoice(params: {
+  audioPath: string;
+  embedPath: string;
+}): Promise<{ ok: boolean; durationSecs?: number; latencyMs?: number; error?: string }> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) return { ok: false, error: ready.error };
+
+  const res = await fetch(`${LOCAL_VOICE_URL}/embed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ audio_path: params.audioPath, embed_path: params.embedPath }),
+    signal: AbortSignal.timeout(300000),
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    duration_secs?: number;
+    latency_ms?: number;
+    detail?: string;
+  };
+  if (!res.ok) return { ok: false, error: data.detail || `Local /embed HTTP ${res.status}` };
+  return { ok: true, durationSecs: data.duration_secs, latencyMs: data.latency_ms };
+}
+
+export async function transcribeLocalAudio(params: {
+  audioPath: string;
+  language?: string;
+}): Promise<{
+  ok: boolean;
+  text?: string;
+  language?: string;
+  durationSecs?: number;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) return { ok: false, error: ready.error };
+
+  const res = await fetch(`${LOCAL_VOICE_URL}/stt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ audio_path: params.audioPath, language: params.language }),
+    signal: AbortSignal.timeout(90000),
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    text?: string;
+    language?: string;
+    duration_secs?: number;
+    latency_ms?: number;
+    detail?: string;
+  };
+  if (!res.ok) return { ok: false, error: data.detail || `Local /stt HTTP ${res.status}` };
+  return {
+    ok: true,
+    text: data.text,
+    language: data.language,
+    durationSecs: data.duration_secs,
+    latencyMs: data.latency_ms,
+  };
+}
+
+export async function synthesizeLocalSpeech(params: {
+  text: string;
+  voiceAudioPath: string;
+  embedPath?: string;
+  outputPath: string;
+  exaggeration?: number;
+}): Promise<{
+  ok: boolean;
+  durationSecs?: number;
+  bytes?: number;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) return { ok: false, error: ready.error };
+
+  const res = await fetch(`${LOCAL_VOICE_URL}/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: params.text,
+      voice_audio_path: params.voiceAudioPath,
+      embed_path: params.embedPath,
+      output_path: params.outputPath,
+      exaggeration: params.exaggeration ?? 0.5,
+    }),
+    signal: AbortSignal.timeout(300000),
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    duration_secs?: number;
+    bytes?: number;
+    latency_ms?: number;
+    detail?: string;
+  };
+  if (!res.ok) return { ok: false, error: data.detail || `Local /tts HTTP ${res.status}` };
+  return {
+    ok: true,
+    durationSecs: data.duration_secs,
+    bytes: data.bytes,
+    latencyMs: data.latency_ms,
+  };
+}
