@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Clapperboard, Cpu, FileText, Server, UserCheck } from "lucide-react";
-import type { StudioRun, VoiceAvatarProfile } from "@/lib/types";
+import type {
+  DgxVoiceClone,
+  DgxVoiceCloneLimits,
+  DgxVoicePreset,
+  StudioRun,
+  VoiceAvatarProfile,
+} from "@/lib/types";
 import DirectorTab from "./DirectorTab";
 import ModelsTab, { type ModelsSnapshot } from "./ModelsTab";
 import PlaygroundTab from "./PlaygroundTab";
@@ -14,6 +20,9 @@ type TabId = "director" | "arena" | "profiles" | "models" | "report";
 export default function StudioApp() {
   const [tab, setTab] = useState<TabId>("director");
   const [profiles, setProfiles] = useState<VoiceAvatarProfile[]>([]);
+  const [dgxClones, setDgxClones] = useState<DgxVoiceClone[]>([]);
+  const [dgxLimits, setDgxLimits] = useState<DgxVoiceCloneLimits | undefined>();
+  const [dgxPresets, setDgxPresets] = useState<DgxVoicePreset[]>([]);
   const [runs, setRuns] = useState<StudioRun[]>([]);
   const [snapshot, setSnapshot] = useState<ModelsSnapshot | null>(null);
 
@@ -22,6 +31,20 @@ export default function StudioApp() {
     if (res.ok) {
       const data = (await res.json()) as { profiles: VoiceAvatarProfile[] };
       setProfiles(data.profiles || []);
+    }
+  }, []);
+
+  const loadVoiceClones = useCallback(async () => {
+    const res = await fetch("/api/voice/clones", { cache: "no-store" });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        voices?: DgxVoiceClone[];
+        limits?: DgxVoiceCloneLimits;
+        presets?: DgxVoicePreset[];
+      };
+      setDgxClones(data.voices || []);
+      setDgxLimits(data.limits);
+      setDgxPresets(data.presets || []);
     }
   }, []);
 
@@ -43,19 +66,26 @@ export default function StudioApp() {
 
   useEffect(() => {
     void loadProfiles();
+    void loadVoiceClones();
     void loadRuns();
     void loadModels(false);
-  }, [loadProfiles, loadRuns, loadModels]);
+  }, [loadProfiles, loadVoiceClones, loadRuns, loadModels]);
 
   const handleDeleteRun = async (id: string) => {
     await fetch(`/api/runs?id=${encodeURIComponent(id)}`, { method: "DELETE" });
     void loadRuns();
   };
 
+  const ownedCount = dgxClones.filter((v) => v.is_owner).length;
+
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "director", label: "Cross-Modal Director", icon: <Clapperboard className="h-4 w-4" /> },
     { id: "arena", label: "DGX Multi-Model Arena", icon: <Cpu className="h-4 w-4" /> },
-    { id: "profiles", label: `Profiles (${profiles.length})`, icon: <UserCheck className="h-4 w-4" /> },
+    {
+      id: "profiles",
+      label: `Voice Cloning & Profiles (${ownedCount}/${dgxLimits?.max_voices_per_owner ?? 5})`,
+      icon: <UserCheck className="h-4 w-4" />,
+    },
     { id: "models", label: "Models & Cache", icon: <Server className="h-4 w-4" /> },
     { id: "report", label: "Report & History", icon: <FileText className="h-4 w-4" /> },
   ];
@@ -87,6 +117,12 @@ export default function StudioApp() {
               DGX Models: <strong className="text-blue-400">{dgxCount}</strong>
             </span>
             <span className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-slate-300">
+              DGX Clones:{" "}
+              <strong className="text-violet-400">
+                {ownedCount}/{dgxLimits?.max_voices_per_owner ?? 5}
+              </strong>
+            </span>
+            <span className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-slate-300">
               Local Cached: <strong className="text-emerald-400">{cachedCount}</strong>
             </span>
           </div>
@@ -113,12 +149,26 @@ export default function StudioApp() {
 
       <main className="mx-auto max-w-7xl px-5 py-6">
         {tab === "director" && (
-          <DirectorTab profiles={profiles} onRunCreated={(r) => setRuns((prev) => [r, ...prev])} />
+          <DirectorTab
+            profiles={profiles}
+            dgxClones={dgxClones}
+            dgxPresets={dgxPresets}
+            onRunCreated={(r) => setRuns((prev) => [r, ...prev])}
+          />
         )}
         {tab === "arena" && (
           <PlaygroundTab onRunCreated={(r) => setRuns((prev) => [r, ...prev])} />
         )}
-        {tab === "profiles" && <ProfilesTab profiles={profiles} onChanged={loadProfiles} />}
+        {tab === "profiles" && (
+          <ProfilesTab
+            profiles={profiles}
+            dgxClones={dgxClones}
+            dgxLimits={dgxLimits}
+            dgxPresets={dgxPresets}
+            onChanged={loadProfiles}
+            onClonesChanged={loadVoiceClones}
+          />
+        )}
         {tab === "models" && <ModelsTab snapshot={snapshot} onRefresh={loadModels} />}
         {tab === "report" && (
           <ReportTab

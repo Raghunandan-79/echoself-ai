@@ -8,8 +8,19 @@ export interface ModelsSnapshot {
   dgx: {
     ok: boolean;
     baseUrl: string;
+    gatewayUrl?: string;
     keyConfigured: boolean;
     models: DgxModelInfo[];
+    error?: string;
+  };
+  dgxVoice?: {
+    ok: boolean;
+    clonesCount: number;
+    ownedClonesCount: number;
+    clonesLimit: number;
+    clonesLatencyMs: number;
+    optionsLatencyMs: number;
+    presetsCount: number;
     error?: string;
   };
   localCache: {
@@ -123,6 +134,72 @@ export default function ModelsTab({
             </div>
           ))}
         </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+        <h2 className="mb-1 flex items-center gap-2 text-base font-semibold text-white">
+          <Server className="h-4 w-4 text-violet-400" />
+          College DGX Voice Cloning, TTS &amp; STT Gateway (
+          {snapshot.dgx.gatewayUrl || "https://ai-services.mietjmu.in/gateway"})
+        </h2>
+        <p className="mb-4 text-xs text-slate-400">
+          Direct endpoints under <code>/voice/clones</code>, <code>/voice/tts</code>,{" "}
+          <code>/voice/stt</code>, and <code>/voice-agent/sessions</code> (outside <code>/v1/models</code>).
+        </p>
+
+        {snapshot.dgxVoice && (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+              <div className="flex items-center justify-between font-semibold text-white">
+                <span>Qwen3-TTS Voice Cloning</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] ${
+                    snapshot.dgxVoice.ok
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-rose-500/15 text-rose-300"
+                  }`}
+                >
+                  {snapshot.dgxVoice.ok ? `${snapshot.dgxVoice.clonesLatencyMs} ms` : "Offline"}
+                </span>
+              </div>
+              <p className="mt-1 text-slate-400">
+                Owned slots: <strong>{snapshot.dgxVoice.ownedClonesCount}</strong> /{" "}
+                {snapshot.dgxVoice.clonesLimit} · Visible clones (incl. shared):{" "}
+                <strong>{snapshot.dgxVoice.clonesCount}</strong>
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+              <div className="flex items-center justify-between font-semibold text-white">
+                <span>Kokoro + Indic + Qwen TTS</span>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
+                  {snapshot.dgxVoice.presetsCount} Presets
+                </span>
+              </div>
+              <p className="mt-1 text-slate-400">
+                <code>/voice/options</code> responded in{" "}
+                <strong>{snapshot.dgxVoice.optionsLatencyMs} ms</strong>. Supports English, Hindi, Dogri,
+                Urdu, Kashmiri.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+              <div className="flex items-center justify-between font-semibold text-white">
+                <span>Whisper + IndicConformer STT</span>
+                <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[11px] text-blue-300">
+                  22 Languages
+                </span>
+              </div>
+              <p className="mt-1 text-slate-400">
+                Round-trip audio verification via <code>/voice/stt</code>. DGX powers off daily at{" "}
+                <strong>18:00 IST</strong>.
+              </p>
+            </div>
+          </div>
+        )}
+        {snapshot.dgxVoice?.error && (
+          <p className="mt-2 text-xs text-rose-400">{snapshot.dgxVoice.error}</p>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">

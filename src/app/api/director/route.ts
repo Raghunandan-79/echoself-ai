@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { addRun, getProfile } from "@/lib/db";
-import { callDgxChat } from "@/lib/dgx";
+import { addRun, getProfile, getUploadsDir } from "@/lib/db";
+import { callDgxChat, synthesizeDgxTts, transcribeDgxStt } from "@/lib/dgx";
 
 export async function POST(req: NextRequest) {
   try {
@@ -9,6 +11,9 @@ export async function POST(req: NextRequest) {
       prompt?: string;
       mode?: "director" | "avatar";
       profileId?: string;
+      dgxVoiceId?: string;
+      dgxVoiceLabel?: string;
+      verifyWithStt?: boolean;
       targetDurationSec?: number;
       language?: string;
       imageDataUrl?: string;
@@ -227,12 +232,81 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Stage 4: Synthesize real speech on DGX (/gateway/voice/tts) + optional Whisper STT verification
+    let synthesizedAudioUrl: string | undefined;
+    let synthesizedBytes: number | undefined;
+    let ttsLatencyMs: number | undefined;
+    let sttTranscript: string | undefined;
+    let sttLatencyMs: number | undefined;
+
+    const dgxVoiceId = (body.dgxVoiceId || "").trim();
+    if (dgxVoiceId && generatedScript) {
+      const ttsInput = generatedScript.slice(0, 1500);
+      const isIndic = /^(hi_|doi_|ur_|ks_)/.test(dgxVoiceId);
+      const ttsModelLabel = dgxVoiceId.startsWith("vc_")
+        ? `qwen3-tts-clone (${dgxVoiceId})`
+        : isIndic
+          ? `indic-tts (${dgxVoiceId})`
+          : `kokoro-tts (${dgxVoiceId})`;
+
+      modelsAttempted.push(ttsModelLabel);
+      const ttsRes = await synthesizeDgxTts({
+        input: ttsInput,
+        voice: dgxVoiceId,
+        backend: isIndic ? "indic" : undefined,
+        timeoutMs: 95000,
+      });
+
+      ttsLatencyMs = ttsRes.latencyMs;
+      outputs.push({
+        model: ttsModelLabel,
+        ok: ttsRes.ok,
+        latencyMs: ttsRes.latencyMs,
+        error: ttsRes.error,
+      });
+
+      if (ttsRes.ok && ttsRes.audioBuffer) {
+        const audioName = `director_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.mp3`;
+        fs.writeFileSync(path.join(getUploadsDir(), audioName), ttsRes.audioBuffer);
+        synthesizedAudioUrl = `/api/uploads/${audioName}`;
+        synthesizedBytes = ttsRes.audioBuffer.length;
+
+        if (body.verifyWithStt !== false) {
+          const sttModelLabel = isIndic ? `indic-stt (${language})` : "whisper-stt";
+          modelsAttempted.push(sttModelLabel);
+          const sttRes = await transcribeDgxStt({
+            audioBuffer: ttsRes.audioBuffer,
+            fileName: audioName,
+            mimeType: "audio/mpeg",
+            backend: isIndic ? "indic" : "whisper",
+            language: isIndic ? language : undefined,
+          });
+          sttLatencyMs = sttRes.latencyMs;
+          sttTranscript = sttRes.text;
+          outputs.push({
+            model: sttModelLabel,
+            ok: sttRes.ok,
+            latencyMs: sttRes.latencyMs,
+            content: sttRes.text,
+            error: sttRes.error,
+          });
+        }
+      }
+    }
+
     const run = addRun({
       id: crypto.randomUUID(),
       mode,
       prompt,
       profileId: profile?.id,
       profileName: profile?.name,
+      dgxVoiceId: dgxVoiceId || undefined,
+      dgxVoiceLabel: body.dgxVoiceLabel || undefined,
+      synthesizedAudioUrl,
+      synthesizedBytes,
+      ttsLatencyMs,
+      sttTranscript,
+      sttLatencyMs,
       modelsAttempted,
       modelsSucceeded: outputs.filter((o) => o.ok).map((o) => o.model),
       visionSummary: visionSummary || undefined,

@@ -1,6 +1,266 @@
-import type { DgxModelInfo } from "./types";
+import dns from "node:dns";
+import http from "node:http";
+import https from "node:https";
+import type {
+  DgxModelInfo,
+  DgxVoiceClone,
+  DgxVoiceCloneLimits,
+  DgxVoicePreset,
+} from "./types";
 
 const DEFAULT_BASE_URL = "https://ai-services.mietjmu.in/gateway/v1";
+const DEFAULT_GATEWAY_URL = "https://ai-services.mietjmu.in/gateway";
+
+/** Remembers the last responsive CDN edge IP per hostname to reuse pooled keep-alive sockets. */
+const lastGoodIpByHost = new Map<string, string>();
+
+const dgxHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 25000,
+  maxSockets: 6,
+});
+
+interface DgxHttpResponse {
+  ok: boolean;
+  status: number;
+  contentType: string;
+  buffer: Buffer;
+  text: () => string;
+  json: <T>() => T;
+}
+
+async function resolveCandidateIps(hostname: string): Promise<string[]> {
+  const ips: string[] = [];
+  const cached = lastGoodIpByHost.get(hostname);
+  if (cached) ips.push(cached);
+
+  try {
+    const v4 = await dns.promises.resolve4(hostname);
+    for (const ip of v4) {
+      if (!ips.includes(ip)) ips.push(ip);
+    }
+  } catch {
+    // Ignore IPv4 DNS error and fall back to general lookup
+  }
+
+  if (ips.length === 0) {
+    try {
+      const records = await dns.promises.lookup(hostname, { all: true });
+      const sorted = [...records].sort((a, b) => a.family - b.family);
+      for (const r of sorted) {
+        if (!ips.includes(r.address)) ips.push(r.address);
+      }
+    } catch {
+      // Fallback lets https connect by hostname directly
+    }
+  }
+
+  return ips.length > 0 ? ips : [hostname];
+}
+
+async function serializeBody(
+  body: string | Buffer | FormData | undefined,
+  headers: Record<string, string>,
+): Promise<{ bodyBuf?: Buffer; headers: Record<string, string> }> {
+  const outHeaders = { ...headers };
+  if (!body) return { headers: outHeaders };
+
+  if (typeof body === "string") {
+    const bodyBuf = Buffer.from(body, "utf-8");
+    outHeaders["Content-Length"] = String(bodyBuf.length);
+    return { bodyBuf, headers: outHeaders };
+  }
+  if (Buffer.isBuffer(body)) {
+    outHeaders["Content-Length"] = String(body.length);
+    return { bodyBuf: body, headers: outHeaders };
+  }
+  const serialized = new Response(body);
+  const ct = serialized.headers.get("content-type");
+  if (ct && !outHeaders["Content-Type"] && !outHeaders["content-type"]) {
+    outHeaders["Content-Type"] = ct;
+  }
+  const bodyBuf = Buffer.from(await serialized.arrayBuffer());
+  outHeaders["Content-Length"] = String(bodyBuf.length);
+  return { bodyBuf, headers: outHeaders };
+}
+
+function sendHttpRequestOnce(params: {
+  url: URL;
+  connectHost: string;
+  method: string;
+  headers: Record<string, string>;
+  bodyBuf?: Buffer;
+  connectTimeoutMs: number;
+  totalTimeoutMs: number;
+}): Promise<{ response?: DgxHttpResponse; retryablePreResponseError?: Error }> {
+  return new Promise((resolve, reject) => {
+    const { url, connectHost, method, headers, bodyBuf, connectTimeoutMs, totalTimeoutMs } = params;
+    const isHttps = url.protocol === "https:";
+    const mod = isHttps ? https : http;
+    let responseStarted = false;
+    let settled = false;
+
+    const req = mod.request(
+      {
+        host: connectHost,
+        port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+        path: `${url.pathname}${url.search}`,
+        method,
+        ...(isHttps
+          ? {
+              agent: dgxHttpsAgent,
+              servername: url.hostname,
+              // Use TLSv1.2 so smaller ClientHello packets avoid ISP/middlebox TLS 1.3 resets.
+              minVersion: "TLSv1.2" as const,
+              maxVersion: "TLSv1.2" as const,
+            }
+          : {}),
+        headers: {
+          ...headers,
+          Host: url.host,
+        },
+      },
+      (res) => {
+        responseStarted = true;
+        handshakeDone = true;
+        clearTimeout(connectTimer);
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(totalTimer);
+          const buffer = Buffer.concat(chunks);
+          const status = res.statusCode ?? 500;
+          const ctHeader = res.headers["content-type"];
+          const contentType = Array.isArray(ctHeader) ? ctHeader[0] : ctHeader || "";
+          lastGoodIpByHost.set(url.hostname, connectHost);
+          resolve({
+            response: {
+              ok: status >= 200 && status < 300,
+              status,
+              contentType,
+              buffer,
+              text: () => buffer.toString("utf-8"),
+              json: <T>() => JSON.parse(buffer.toString("utf-8")) as T,
+            },
+          });
+        });
+        res.on("error", (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(totalTimer);
+          reject(err);
+        });
+      },
+    );
+
+    let handshakeDone = false;
+    const connectTimer = setTimeout(() => {
+      if (!handshakeDone && !settled) {
+        settled = true;
+        req.destroy(new Error(`Connect/TLS timeout (${connectTimeoutMs}ms) via ${connectHost}`));
+        resolve({
+          retryablePreResponseError: new Error(
+            `Connect/TLS timeout after ${connectTimeoutMs}ms via ${connectHost}`,
+          ),
+        });
+      }
+    }, connectTimeoutMs);
+
+    req.on("socket", (socket) => {
+      if (!socket.connecting) {
+        handshakeDone = true;
+        clearTimeout(connectTimer);
+        return;
+      }
+      const readyEvent = isHttps ? "secureConnect" : "connect";
+      socket.once(readyEvent, () => {
+        handshakeDone = true;
+        clearTimeout(connectTimer);
+      });
+    });
+
+    const totalTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(connectTimer);
+        const err = new Error(`Timed out after ${totalTimeoutMs}ms`);
+        req.destroy(err);
+        reject(err);
+      }
+    }, totalTimeoutMs);
+
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(connectTimer);
+      clearTimeout(totalTimer);
+      if (!responseStarted) {
+        resolve({ retryablePreResponseError: err });
+      } else {
+        reject(err);
+      }
+    });
+
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function dgxFetch(
+  urlString: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string | Buffer | FormData;
+    timeoutMs?: number;
+  } = {},
+): Promise<DgxHttpResponse> {
+  const url = new URL(urlString);
+  const method = options.method || "GET";
+  const totalTimeoutMs = options.timeoutMs ?? 20000;
+  const { bodyBuf, headers } = await serializeBody(options.body, options.headers || {});
+  const candidates = await resolveCandidateIps(url.hostname);
+
+  const connectTimeoutMs = Math.min(3500, totalTimeoutMs);
+  const attempts = [...candidates, ...candidates, ...candidates].slice(0, 6);
+  let lastErr: Error | undefined;
+
+  for (const ip of attempts) {
+    const { response, retryablePreResponseError } = await sendHttpRequestOnce({
+      url,
+      connectHost: ip,
+      method,
+      headers,
+      bodyBuf,
+      connectTimeoutMs,
+      totalTimeoutMs,
+    });
+    if (response) return response;
+    if (retryablePreResponseError) {
+      lastErr = retryablePreResponseError;
+      if (lastGoodIpByHost.get(url.hostname) === ip) {
+        lastGoodIpByHost.delete(url.hostname);
+      }
+    }
+  }
+
+  throw lastErr || new Error(`All DGX edge IPs failed for ${url.hostname}`);
+}
+
+export const QWEN_CLONE_LANGUAGES = [
+  "english",
+  "chinese",
+  "french",
+  "german",
+  "italian",
+  "japanese",
+  "korean",
+  "portuguese",
+  "russian",
+  "spanish",
+] as const;
 
 export const KNOWN_DGX_CATALOG: Record<string, Omit<DgxModelInfo, "ownedBy">> = {
   "llama3.1:8b": {
@@ -31,8 +291,13 @@ export const KNOWN_DGX_CATALOG: Record<string, Omit<DgxModelInfo, "ownedBy">> = 
 
 export function getDgxConfig() {
   const baseUrl = (process.env.DGX_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const gatewayUrl = (
+    process.env.DGX_GATEWAY_URL ||
+    baseUrl.replace(/\/v1$/, "") ||
+    DEFAULT_GATEWAY_URL
+  ).replace(/\/+$/, "");
   const apiKey = process.env.DGX_API_KEY || "";
-  return { baseUrl, apiKey, hasKey: Boolean(apiKey) };
+  return { baseUrl, gatewayUrl, apiKey, hasKey: Boolean(apiKey) };
 }
 
 export async function listDgxModels(): Promise<{
@@ -52,10 +317,9 @@ export async function listDgxModels(): Promise<{
   }
 
   try {
-    const res = await fetch(`${baseUrl}/models`, {
+    const res = await dgxFetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(10000),
-      cache: "no-store",
+      timeoutMs: 12000,
     });
 
     if (!res.ok) {
@@ -67,9 +331,9 @@ export async function listDgxModels(): Promise<{
       };
     }
 
-    const json = (await res.json()) as {
+    const json = res.json<{
       data?: Array<{ id: string; owned_by?: string }>;
-    };
+    }>();
     const items = json.data ?? [];
     const models: DgxModelInfo[] = items.map((item) => {
       const meta = KNOWN_DGX_CATALOG[item.id];
@@ -131,7 +395,7 @@ export async function callDgxChat(params: {
   }
 
   try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await dgxFetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -143,14 +407,13 @@ export async function callDgxChat(params: {
         temperature: params.temperature ?? 0.5,
         max_tokens: params.maxTokens ?? 700,
       }),
-      signal: AbortSignal.timeout(params.timeoutMs ?? 22000),
-      cache: "no-store",
+      timeoutMs: params.timeoutMs ?? 22000,
     });
 
     const latencyMs = Date.now() - started;
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => "");
+      const errText = res.text();
       return {
         ok: false,
         model: params.model,
@@ -160,10 +423,10 @@ export async function callDgxChat(params: {
       };
     }
 
-    const data = (await res.json()) as {
+    const data = res.json<{
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { total_tokens?: number };
-    };
+    }>();
 
     const content = data.choices?.[0]?.message?.content?.trim() ?? "";
     return {
@@ -213,4 +476,389 @@ export async function probeDgxModel(modelId: string, timeoutMs = 12000): Promise
     latencyMs: result.latencyMs,
     error: result.error,
   };
+}
+
+function parseDgxErrorMessage(raw: string, status: number): string {
+  try {
+    const parsed = JSON.parse(raw) as { message?: string; error?: string; detail?: string };
+    return parsed.message || parsed.error || parsed.detail || `DGX returned HTTP ${status}`;
+  } catch {
+    return raw ? `HTTP ${status}: ${raw.slice(0, 180)}` : `DGX returned HTTP ${status}`;
+  }
+}
+
+export async function listDgxClones(): Promise<{
+  ok: boolean;
+  voices: DgxVoiceClone[];
+  limits?: DgxVoiceCloneLimits;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, voices: [], latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/clones`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      timeoutMs: 15000,
+    });
+    const latencyMs = Date.now() - started;
+    const text = res.text();
+    if (!res.ok) {
+      return { ok: false, voices: [], latencyMs, error: parseDgxErrorMessage(text, res.status) };
+    }
+    const json = JSON.parse(text) as {
+      success?: boolean;
+      data?: { voices?: DgxVoiceClone[]; limits?: DgxVoiceCloneLimits };
+    };
+    return {
+      ok: true,
+      voices: json.data?.voices ?? [],
+      limits: json.data?.limits,
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      voices: [],
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to list DGX voice clones",
+    };
+  }
+}
+
+export async function createDgxClone(formData: FormData): Promise<{
+  ok: boolean;
+  status: number;
+  voice?: DgxVoiceClone;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, status: 401, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/clones`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: formData,
+      timeoutMs: 95000,
+    });
+    const latencyMs = Date.now() - started;
+    const text = res.text();
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        error: parseDgxErrorMessage(text, res.status),
+      };
+    }
+    const json = JSON.parse(text) as { success?: boolean; data?: DgxVoiceClone };
+    return { ok: true, status: res.status, voice: json.data, latencyMs };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 504,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Voice clone creation failed",
+    };
+  }
+}
+
+export async function updateDgxCloneSharing(voiceId: string, shared: boolean): Promise<{
+  ok: boolean;
+  status: number;
+  voice?: DgxVoiceClone;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, status: 401, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/clones/${encodeURIComponent(voiceId)}`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ shared }),
+      timeoutMs: 15000,
+    });
+    const latencyMs = Date.now() - started;
+    const text = res.text();
+    if (!res.ok) {
+      return { ok: false, status: res.status, latencyMs, error: parseDgxErrorMessage(text, res.status) };
+    }
+    const json = JSON.parse(text) as { data?: DgxVoiceClone };
+    return { ok: true, status: res.status, voice: json.data, latencyMs };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to update clone visibility",
+    };
+  }
+}
+
+export async function deleteDgxClone(voiceId: string): Promise<{
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, status: 401, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/clones/${encodeURIComponent(voiceId)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      timeoutMs: 15000,
+    });
+    const latencyMs = Date.now() - started;
+    const text = res.text();
+    if (!res.ok) {
+      return { ok: false, status: res.status, latencyMs, error: parseDgxErrorMessage(text, res.status) };
+    }
+    return { ok: true, status: res.status, latencyMs };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to delete voice clone",
+    };
+  }
+}
+
+export async function getDgxVoiceOptions(): Promise<{
+  ok: boolean;
+  presets: DgxVoicePreset[];
+  sttBackends?: Record<string, unknown>;
+  limits?: DgxVoiceCloneLimits;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, presets: [], latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/options`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      timeoutMs: 15000,
+    });
+    const latencyMs = Date.now() - started;
+    const text = res.text();
+    if (!res.ok) {
+      return { ok: false, presets: [], latencyMs, error: parseDgxErrorMessage(text, res.status) };
+    }
+    const json = JSON.parse(text) as {
+      data?: {
+        tts?: {
+          backends?: {
+            kokoro?: { voices?: Array<Omit<DgxVoicePreset, "backend">> };
+            indic?: { voices?: Array<Omit<DgxVoicePreset, "backend">> };
+            qwen?: { voices?: Array<Omit<DgxVoicePreset, "backend">> };
+          };
+        };
+        stt?: { backends?: Record<string, unknown> };
+        cloned_voices?: { limits?: DgxVoiceCloneLimits };
+      };
+    };
+    const backends = json.data?.tts?.backends;
+    const presets: DgxVoicePreset[] = [
+      ...(backends?.kokoro?.voices ?? []).map((v) => ({ ...v, backend: "kokoro" as const })),
+      ...(backends?.indic?.voices ?? []).map((v) => ({ ...v, backend: "indic" as const })),
+      ...(backends?.qwen?.voices ?? []).map((v) => ({ ...v, backend: "qwen" as const })),
+    ];
+    return {
+      ok: true,
+      presets,
+      sttBackends: json.data?.stt?.backends,
+      limits: json.data?.cloned_voices?.limits,
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      presets: [],
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to fetch voice options",
+    };
+  }
+}
+
+export async function synthesizeDgxTts(params: {
+  input: string;
+  voice: string;
+  backend?: "kokoro" | "indic";
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  audioBuffer?: Buffer;
+  contentType?: string;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, status: 401, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  const cleanInput = params.input.trim();
+  if (!cleanInput || cleanInput.length > 1500) {
+    return {
+      ok: false,
+      status: 400,
+      latencyMs: 0,
+      error: "TTS input must be between 1 and 1500 characters.",
+    };
+  }
+
+  const isIndicVoice =
+    params.backend === "indic" ||
+    /^(hi_|doi_|ur_|ks_)/.test(params.voice);
+
+  const payload: Record<string, string> = {
+    input: cleanInput,
+    voice: params.voice,
+  };
+  if (isIndicVoice && !params.voice.startsWith("vc_") && !params.voice.startsWith("qwen_")) {
+    payload.backend = "indic";
+  }
+
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice/tts`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      timeoutMs: params.timeoutMs ?? 95000,
+    });
+    const latencyMs = Date.now() - started;
+    const contentType = res.contentType || "audio/mpeg";
+    if (!res.ok) {
+      const text = res.text();
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        error: parseDgxErrorMessage(text, res.status),
+      };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      audioBuffer: res.buffer,
+      contentType,
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 504,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "TTS synthesis failed",
+    };
+  }
+}
+
+export async function transcribeDgxStt(params: {
+  audioBuffer: Buffer;
+  fileName: string;
+  mimeType?: string;
+  backend?: "whisper" | "indic";
+  language?: string;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  text?: string;
+  language?: string;
+  raw?: unknown;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, status: 401, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+
+  const query = new URLSearchParams();
+  if (params.backend === "indic") {
+    query.set("backend", "indic");
+    query.set("language", params.language || "hi");
+  }
+  const qs = query.toString();
+  const url = `${gatewayUrl}/voice/stt${qs ? `?${qs}` : ""}`;
+
+  const fd = new FormData();
+  const blob = new Blob([new Uint8Array(params.audioBuffer)], {
+    type: params.mimeType || "audio/mpeg",
+  });
+  fd.set("audio_file", blob, params.fileName || "audio.mp3");
+
+  try {
+    const res = await dgxFetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: fd,
+      timeoutMs: params.timeoutMs ?? 45000,
+    });
+    const latencyMs = Date.now() - started;
+    const rawText = res.text();
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        error: parseDgxErrorMessage(rawText, res.status),
+      };
+    }
+    const parsed = JSON.parse(rawText) as {
+      text?: string;
+      transcript?: string;
+      language?: string;
+      data?: { text?: string; transcript?: string; language?: string };
+    };
+    const transcript =
+      parsed.data?.text ||
+      parsed.data?.transcript ||
+      parsed.text ||
+      parsed.transcript ||
+      "";
+    const detectedLang = parsed.data?.language || parsed.language;
+    return {
+      ok: true,
+      status: res.status,
+      text: transcript,
+      language: detectedLang,
+      raw: parsed,
+      latencyMs,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "STT request failed",
+    };
+  }
 }

@@ -2,19 +2,28 @@
 
 import { useState } from "react";
 import { Clapperboard, Image as ImageIcon, Loader2, Sparkles, Volume2 } from "lucide-react";
-import type { StudioRun, VoiceAvatarProfile } from "@/lib/types";
+import type { DgxVoiceClone, DgxVoicePreset, StudioRun, VoiceAvatarProfile } from "@/lib/types";
 
 interface DirectorTabProps {
   profiles: VoiceAvatarProfile[];
+  dgxClones: DgxVoiceClone[];
+  dgxPresets: DgxVoicePreset[];
   onRunCreated: (run: StudioRun) => void;
 }
 
-export default function DirectorTab({ profiles, onRunCreated }: DirectorTabProps) {
+export default function DirectorTab({
+  profiles,
+  dgxClones,
+  dgxPresets,
+  onRunCreated,
+}: DirectorTabProps) {
   const [prompt, setPrompt] = useState(
     "Create an energetic 12-second presenter intro explaining how our cross-modal voice engine matches room acoustics and lip sync.",
   );
   const [mode, setMode] = useState<"director" | "avatar">("director");
   const [profileId, setProfileId] = useState<string>("");
+  const [dgxVoiceId, setDgxVoiceId] = useState<string>("hf_beta");
+  const [verifyWithStt, setVerifyWithStt] = useState<boolean>(true);
   const [targetDurationSec, setTargetDurationSec] = useState<number>(12);
   const [language, setLanguage] = useState<string>("en");
   const [primaryModel, setPrimaryModel] = useState<string>("llama3.1:8b");
@@ -38,6 +47,12 @@ export default function DirectorTab({ profiles, onRunCreated }: DirectorTabProps
     setLoading(true);
     setError("");
     try {
+      const selectedClone = dgxClones.find((c) => c.voice_id === dgxVoiceId);
+      const selectedPreset = dgxPresets.find((p) => p.id === dgxVoiceId);
+      const dgxVoiceLabel = selectedClone
+        ? `${selectedClone.name} (${selectedClone.voice_id})`
+        : selectedPreset?.label || selectedPreset?.name || dgxVoiceId;
+
       const res = await fetch("/api/director", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -45,6 +60,9 @@ export default function DirectorTab({ profiles, onRunCreated }: DirectorTabProps
           prompt,
           mode,
           profileId: profileId || undefined,
+          dgxVoiceId: dgxVoiceId || undefined,
+          dgxVoiceLabel: dgxVoiceId ? dgxVoiceLabel : undefined,
+          verifyWithStt,
           targetDurationSec,
           language,
           imageDataUrl: imageDataUrl || undefined,
@@ -160,6 +178,74 @@ export default function DirectorTab({ profiles, onRunCreated }: DirectorTabProps
                 <option value="ja">Japanese</option>
               </select>
             </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              DGX Voice (Real Speech Synthesis)
+            </label>
+            <select
+              value={dgxVoiceId}
+              onChange={(e) => setDgxVoiceId(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-100"
+            >
+              <option value="">None (Script + DSP only — fastest)</option>
+              {dgxClones.length > 0 && (
+                <optgroup label="Cloned Voices (vc_... · Qwen3-TTS)">
+                  {dgxClones.map((v) => (
+                    <option key={v.voice_id} value={v.voice_id}>
+                      {v.name} ({v.is_owner ? "Yours" : "Shared"} · {v.voice_id})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Kokoro English (Real-Time · Recommended)">
+                {(dgxPresets.filter((p) => p.backend === "kokoro").length > 0
+                  ? dgxPresets.filter((p) => p.backend === "kokoro")
+                  : ([
+                      { id: "hf_beta", label: "Beta (Indian English Female)", backend: "kokoro" },
+                      { id: "hf_alpha", label: "Alpha (Indian English Female)", backend: "kokoro" },
+                      { id: "hm_omega", label: "Omega (Indian English Male)", backend: "kokoro" },
+                      { id: "af_heart", label: "Heart (American English Female)", backend: "kokoro" },
+                      { id: "am_michael", label: "Michael (American English Male)", backend: "kokoro" },
+                      { id: "bf_emma", label: "Emma (British English Female)", backend: "kokoro" },
+                    ] satisfies DgxVoicePreset[])
+                ).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label || p.name || p.id} ({p.id})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Indic TTS (Hindi / Dogri / Urdu / Kashmiri)">
+                {(dgxPresets.filter((p) => p.backend === "indic").length > 0
+                  ? dgxPresets.filter((p) => p.backend === "indic")
+                  : ([
+                      { id: "hi_divya", label: "Divya (Hindi Female)", backend: "indic" },
+                      { id: "hi_rohit", label: "Rohit (Hindi Male)", backend: "indic" },
+                      { id: "doi_female", label: "Female (Dogri)", backend: "indic" },
+                      { id: "doi_karan", label: "Karan (Dogri Male)", backend: "indic" },
+                    ] satisfies DgxVoicePreset[])
+                ).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label || p.name || p.id} ({p.id})
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+          <div className="flex items-end pb-1.5">
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={verifyWithStt}
+                onChange={(e) => setVerifyWithStt(e.target.checked)}
+                disabled={!dgxVoiceId}
+                className="rounded border-slate-700 bg-slate-950"
+              />
+              Verify audio with DGX STT (Whisper / Indic)
+            </label>
           </div>
         </div>
 
@@ -291,6 +377,32 @@ export default function DirectorTab({ profiles, onRunCreated }: DirectorTabProps
                 <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-100">
                   {latestRun.generatedScript}
                 </p>
+              </div>
+            )}
+
+            {latestRun.synthesizedAudioUrl && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                    DGX Synthesized Voice ({latestRun.dgxVoiceLabel || latestRun.dgxVoiceId})
+                  </span>
+                  <span className="text-[11px] text-slate-300">
+                    TTS Latency: <strong>{latestRun.ttsLatencyMs} ms</strong>
+                    {latestRun.synthesizedBytes
+                      ? ` · ${Math.round(latestRun.synthesizedBytes / 1024)} KB MP3`
+                      : ""}
+                  </span>
+                </div>
+                <audio controls src={latestRun.synthesizedAudioUrl} className="h-9 w-full" />
+                {latestRun.sttTranscript && (
+                  <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 text-xs">
+                    <div className="flex items-center justify-between text-[11px] text-cyan-400">
+                      <span className="font-semibold">Round-Trip DGX STT Verification</span>
+                      <span>{latestRun.sttLatencyMs} ms</span>
+                    </div>
+                    <p className="mt-1 text-slate-300">&ldquo;{latestRun.sttTranscript}&rdquo;</p>
+                  </div>
+                )}
               </div>
             )}
 

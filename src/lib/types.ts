@@ -51,12 +51,57 @@ export interface VoiceAvatarProfile {
   createdAt: string;
 }
 
+export interface DgxVoiceClone {
+  voice_id: string;
+  name: string;
+  language: string;
+  duration_secs?: number;
+  transcript?: string;
+  transcript_source?: string;
+  mode?: "full" | "timbre-only" | string;
+  shared?: boolean;
+  is_owner?: boolean;
+  created_at?: string;
+}
+
+export interface DgxVoiceCloneLimits {
+  max_upload_mb: number;
+  min_duration_secs: number;
+  max_duration_secs: number;
+  recommended_duration_secs?: string;
+  max_voices_per_owner: number;
+  name_max_chars: number;
+  transcript_max_chars: number;
+  tts_input_max_chars: number;
+  accepted_formats?: string[];
+}
+
+export interface DgxVoicePreset {
+  id: string;
+  label?: string;
+  name?: string;
+  gender?: string;
+  language?: string;
+  accent?: string;
+  quality?: string;
+  guidance?: string;
+  backend: "kokoro" | "indic" | "qwen";
+  sample?: string;
+}
+
 export interface StudioRun {
   id: string;
   mode: "director" | "playground" | "avatar";
   prompt: string;
   profileId?: string;
   profileName?: string;
+  dgxVoiceId?: string;
+  dgxVoiceLabel?: string;
+  synthesizedAudioUrl?: string;
+  synthesizedBytes?: number;
+  ttsLatencyMs?: number;
+  sttTranscript?: string;
+  sttLatencyMs?: number;
   modelsAttempted: string[];
   modelsSucceeded: string[];
   visionSummary?: string;
