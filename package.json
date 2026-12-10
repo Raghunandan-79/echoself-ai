@@ -9,11 +9,13 @@
     "typecheck": "bun --bun x tsc --noEmit"
   },
   "dependencies": {
+    "@types/three": "^0.187.0",
     "lucide-react": "^1.89.0",
     "next": "^16.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "thinking-orbs": "^0.3.2"
+    "thinking-orbs": "^0.3.2",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

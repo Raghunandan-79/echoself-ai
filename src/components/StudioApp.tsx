@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Activity, AudioLines, Clock, Mic, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
+import { Activity, AudioLines, Clock, Mic, ShieldCheck, Sparkles, UserCheck, Wand2 } from "lucide-react";
 import type {
   DgxVoiceClone,
   DgxVoiceCloneLimits,
@@ -10,6 +10,7 @@ import type {
   StudioRun,
   VoiceAvatarProfile,
 } from "@/lib/types";
+import AvatarTab from "./AvatarTab";
 import DirectorTab from "./DirectorTab";
 import { FlashlightTracker } from "./FlashlightCard";
 import ModelsTab, { type ModelsSnapshot } from "./ModelsTab";
@@ -17,10 +18,10 @@ import PlaygroundTab from "./PlaygroundTab";
 import ProfilesTab from "./ProfilesTab";
 import ReportTab from "./ReportTab";
 
-type TabId = "profiles" | "director" | "arena" | "report" | "models";
+type TabId = "avatar" | "profiles" | "director" | "arena" | "report" | "models";
 
 export default function StudioApp() {
-  const [tab, setTab] = useState<TabId>("profiles");
+  const [tab, setTab] = useState<TabId>("avatar");
   const [profiles, setProfiles] = useState<VoiceAvatarProfile[]>([]);
   const [localClones, setLocalClones] = useState<LocalVoiceClone[]>([]);
   const [dgxClones, setDgxClones] = useState<DgxVoiceClone[]>([]);
@@ -89,6 +90,11 @@ export default function StudioApp() {
   };
 
   const navItems: Array<{ id: TabId; label: string; badge?: number; icon: React.ReactNode }> = [
+    {
+      id: "avatar",
+      label: "Digital Avatar",
+      icon: <UserCheck className="h-3.5 w-3.5" />,
+    },
     {
       id: "profiles",
       label: "My Voices",
@@ -210,6 +216,13 @@ export default function StudioApp() {
           />
 
           <main>
+            {tab === "avatar" && (
+              <AvatarTab
+                localClones={localClones}
+                dgxClones={dgxClones}
+                dgxPresets={dgxPresets}
+              />
+            )}
             {tab === "profiles" && (
               <ProfilesTab
                 profiles={profiles}

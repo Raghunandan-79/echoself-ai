@@ -189,3 +189,120 @@ export async function synthesizeLocalSpeech(params: {
     latencyMs: data.latency_ms,
   };
 }
+
+export async function prepareLocalAvatar(params: {
+  photoPath: string;
+}): Promise<{
+  ok: boolean;
+  faceDetected?: boolean;
+  bbox?: number[];
+  width?: number;
+  height?: number;
+  landmarks?: {
+    width: number;
+    height: number;
+    bbox: number[];
+    faceBox?: number[];
+    rightEye?: number[];
+    leftEye?: number[];
+    nose?: number[];
+    mouthRight?: number[];
+    mouthLeft?: number[];
+  };
+  error?: string;
+}> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) return { ok: false, error: ready.error };
+
+  const res = await fetch(`${LOCAL_VOICE_URL}/avatar/prepare`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ photo_path: params.photoPath }),
+    signal: AbortSignal.timeout(30000),
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    face_detected?: boolean;
+    bbox?: number[];
+    face_box?: number[];
+    right_eye?: number[];
+    left_eye?: number[];
+    nose?: number[];
+    mouth_right?: number[];
+    mouth_left?: number[];
+    width?: number;
+    height?: number;
+    detail?: string;
+  };
+  if (!res.ok) return { ok: false, error: data.detail || `Avatar prepare HTTP ${res.status}` };
+  return {
+    ok: true,
+    faceDetected: data.face_detected,
+    bbox: data.bbox,
+    width: data.width,
+    height: data.height,
+    landmarks:
+      data.width && data.height && data.bbox
+        ? {
+            width: data.width,
+            height: data.height,
+            bbox: data.bbox,
+            faceBox: data.face_box,
+            rightEye: data.right_eye,
+            leftEye: data.left_eye,
+            nose: data.nose,
+            mouthRight: data.mouth_right,
+            mouthLeft: data.mouth_left,
+          }
+        : undefined,
+  };
+}
+
+export async function renderLocalLipSync(params: {
+  photoPath: string;
+  audioPath: string;
+  outputPath: string;
+  speed?: number;
+  hqEnhance?: boolean;
+}): Promise<{
+  ok: boolean;
+  frames?: number;
+  durationSecs?: number;
+  bytes?: number;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) return { ok: false, error: ready.error };
+
+  const res = await fetch(`${LOCAL_VOICE_URL}/avatar/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      photo_path: params.photoPath,
+      audio_path: params.audioPath,
+      output_path: params.outputPath,
+      speed: params.speed ?? 1.0,
+      hq_enhance: Boolean(params.hqEnhance),
+    }),
+    signal: AbortSignal.timeout(300000),
+    cache: "no-store",
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    frames?: number;
+    duration_secs?: number;
+    bytes?: number;
+    latency_ms?: number;
+    detail?: string;
+  };
+  if (!res.ok) return { ok: false, error: data.detail || `Avatar render HTTP ${res.status}` };
+  return {
+    ok: true,
+    frames: data.frames,
+    durationSecs: data.duration_secs,
+    bytes: data.bytes,
+    latencyMs: data.latency_ms,
+  };
+}

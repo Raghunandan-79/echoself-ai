@@ -63,6 +63,56 @@ export interface LocalVoiceClone {
   created_at: string;
 }
 
+export interface AvatarLandmarks {
+  width: number;
+  height: number;
+  bbox: number[];
+  faceBox?: number[];
+  rightEye?: number[];
+  leftEye?: number[];
+  nose?: number[];
+  mouthRight?: number[];
+  mouthLeft?: number[];
+}
+
+export interface AvatarProfile {
+  id: string;
+  name: string;
+  photoFileName: string;
+  extraPhotoFileNames?: string[];
+  voiceId: string;
+  voiceLabel?: string;
+  personalityPrompt: string;
+  speakingSpeed: number;
+  faceDetected?: boolean;
+  landmarks?: AvatarLandmarks;
+  sampleVideoUrl?: string;
+  approved: boolean;
+  createdAt: string;
+}
+
+export interface PersonalMemory {
+  id: string;
+  title: string;
+  content: string;
+  tags: string[];
+  createdAt: string;
+}
+
+export interface AvatarMessage {
+  id: string;
+  avatarId: string;
+  role: "user" | "assistant";
+  mode: "prompt_lipsync" | "text_chat" | "voice_chat";
+  text: string;
+  audioUrl?: string;
+  videoUrl?: string;
+  memoriesUsed?: string[];
+  ttsLatencyMs?: number;
+  lipSyncLatencyMs?: number;
+  createdAt: string;
+}
+
 export interface DgxVoiceClone {
   voice_id: string;
   name: string;

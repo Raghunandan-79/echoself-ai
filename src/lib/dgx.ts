@@ -862,3 +862,99 @@ export async function transcribeDgxStt(params: {
     };
   }
 }
+
+export interface DgxVoiceAgentSession {
+  session_id: string;
+  call_id: string;
+  join_url: string;
+  join_token: string;
+  expires_in: number;
+  qrDataUri?: string;
+  display?: {
+    agent_name?: string;
+    subtitle?: string;
+    show_result?: boolean;
+  };
+  status?: string;
+  result?: {
+    transcript?: string;
+    score?: number | null;
+    score_100?: number | null;
+    breakdown?: Record<string, number>;
+    rationale?: string;
+  };
+}
+
+export async function createDgxVoiceAgentSession(params: {
+  system_prompt: string;
+  first_message?: string;
+  voice?: string;
+  llm_model?: string;
+  stt?: { backend: "whisper" | "indic_conformer"; language?: string; hint?: string };
+  max_duration_secs?: number;
+  scoring?: boolean;
+  display?: { agent_name?: string; subtitle?: string; title?: string; description?: string; show_result?: boolean };
+  qr?: boolean;
+}): Promise<{ ok: boolean; data?: DgxVoiceAgentSession; latencyMs: number; error?: string }> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice-agent/sessions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(params),
+      timeoutMs: 25000,
+    });
+    const latencyMs = Date.now() - started;
+    const raw = res.text();
+    if (!res.ok) {
+      return { ok: false, latencyMs, error: parseDgxErrorMessage(raw, res.status) };
+    }
+    const json = JSON.parse(raw) as { data?: DgxVoiceAgentSession };
+    return { ok: true, data: json.data, latencyMs };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to create voice agent session",
+    };
+  }
+}
+
+export async function getDgxVoiceAgentSession(sessionId: string): Promise<{
+  ok: boolean;
+  data?: DgxVoiceAgentSession;
+  latencyMs: number;
+  error?: string;
+}> {
+  const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
+  const started = Date.now();
+  if (!hasKey) {
+    return { ok: false, latencyMs: 0, error: "DGX_API_KEY missing in .env.local" };
+  }
+  try {
+    const res = await dgxFetch(`${gatewayUrl}/voice-agent/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      timeoutMs: 15000,
+    });
+    const latencyMs = Date.now() - started;
+    const raw = res.text();
+    if (!res.ok) {
+      return { ok: false, latencyMs, error: parseDgxErrorMessage(raw, res.status) };
+    }
+    const json = JSON.parse(raw) as { data?: DgxVoiceAgentSession };
+    return { ok: true, data: json.data, latencyMs };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Failed to inspect voice agent session",
+    };
+  }
+}
