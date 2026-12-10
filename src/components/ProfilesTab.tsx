@@ -8,17 +8,17 @@ import {
   Copy,
   Download,
   Globe,
-  Loader2,
   Lock,
   Mic,
   Play,
   ShieldCheck,
   Sparkles,
-  Square,
   Trash2,
   Upload,
   Volume2,
 } from "lucide-react";
+import { ThinkingOrb } from "thinking-orbs";
+import { GlassCard } from "./FlashlightCard";
 import type {
   DgxVoiceClone,
   DgxVoiceCloneLimits,
@@ -337,31 +337,31 @@ export default function ProfilesTab({
       {/* Page Hero */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white">My Voices</h2>
-          <p className="mt-1 text-sm text-slate-400">
-            Create unlimited private voice clones right on your laptop—nothing is ever uploaded to
-            external servers.
+          <p className="eyebrow text-emerald-400/90">Private Voice Studio</p>
+          <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">My Voices</h2>
+          <p className="mt-1.5 max-w-xl text-sm text-slate-400">
+            Create unlimited voice clones directly on your laptop—nothing is uploaded to external
+            servers.
           </p>
         </div>
-        <div className="flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-medium text-emerald-300">
+        <div className="flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-3.5 py-1.5 text-xs font-medium text-emerald-300">
           <ShieldCheck className="h-4 w-4 text-emerald-400" />
           100% Private · Stored Locally
         </div>
       </div>
 
       {/* Main 2-Column Creator Workspace */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left Card: Create Voice */}
-        <form
-          onSubmit={handleLocalCloneSubmit}
-          className="space-y-5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-6 shadow-xl shadow-black/20 lg:col-span-5"
-        >
-          <div>
-            <h3 className="text-base font-semibold text-white">Clone a New Voice</h3>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Record 8–15 seconds of clear speech or upload an audio clip.
-            </p>
-          </div>
+        <GlassCard className="p-6 lg:col-span-5">
+          <form onSubmit={handleLocalCloneSubmit} className="space-y-5">
+            <div>
+              <p className="eyebrow text-slate-400">01 · Capture</p>
+              <h3 className="mt-1 text-base font-semibold text-white">Clone a New Voice</h3>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Record 8–15 seconds of clear speech or upload an audio clip.
+              </p>
+            </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
@@ -405,7 +405,7 @@ export default function ProfilesTab({
                   onClick={stopMic}
                   className="flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-500/25"
                 >
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                  <ThinkingOrb state="listening" size={20} theme="dark" aria-hidden="true" />
                   Stop ({formatTimer(recordSecs)})
                 </button>
               )}
@@ -465,11 +465,11 @@ export default function ProfilesTab({
           <button
             type="submit"
             disabled={localSubmitting}
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-[0_8px_28px_rgba(52,211,153,0.28)] transition hover:brightness-110 disabled:opacity-50"
           >
             {localSubmitting ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <ThinkingOrb state="shaping" size={20} theme="light" aria-hidden="true" />
                 Saving Voice Profile...
               </>
             ) : (
@@ -480,16 +480,20 @@ export default function ProfilesTab({
             )}
           </button>
         </form>
+        </GlassCard>
 
         {/* Right Column: Library + Text-to-Speech Generator */}
-        <div className="space-y-6 lg:col-span-7">
+        <div className="space-y-5 lg:col-span-7">
           {/* Text to Speech Generator */}
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-6 shadow-xl shadow-black/20">
+          <GlassCard className="p-6">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="flex items-center gap-2 text-base font-semibold text-white">
-                <Volume2 className="h-4 w-4 text-emerald-400" />
-                Text to Speech
-              </h3>
+              <div>
+                <p className="eyebrow text-slate-400">02 · Synthesize</p>
+                <h3 className="mt-0.5 flex items-center gap-2 text-base font-semibold text-white">
+                  <Volume2 className="h-4 w-4 text-emerald-400" />
+                  Text to Speech
+                </h3>
+              </div>
               <select
                 value={localTtsVoiceId || localClones[0]?.voice_id || ""}
                 onChange={(e) => setLocalTtsVoiceId(e.target.value)}
@@ -525,7 +529,7 @@ export default function ProfilesTab({
                 >
                   {localTtsLoading ? (
                     <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <ThinkingOrb state="shaping" size={20} theme="light" aria-hidden="true" />
                       Generating Audio...
                     </>
                   ) : (
@@ -579,10 +583,10 @@ export default function ProfilesTab({
                 &rdquo;
               </p>
             )}
-          </div>
+          </GlassCard>
 
           {/* Saved Voices List */}
-          <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
+          <GlassCard className="p-5">
             <h3 className="mb-3 text-sm font-semibold text-white">
               Your Saved Voices ({localClones.length})
             </h3>
@@ -661,12 +665,12 @@ export default function ProfilesTab({
                 })}
               </div>
             )}
-          </div>
+          </GlassCard>
         </div>
       </div>
 
       {/* Discreet Bottom Drawer: College Cloud Voices & Room Mic Check */}
-      <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02]">
+      <GlassCard>
         <button
           type="button"
           onClick={() => setShowAdvancedDrawer((s) => !s)}
@@ -838,7 +842,7 @@ export default function ProfilesTab({
             </div>
           </div>
         )}
-      </div>
+      </GlassCard>
     </div>
   );
 }

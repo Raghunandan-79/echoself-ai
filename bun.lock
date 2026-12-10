@@ -9,6 +9,7 @@
         "next": "^16.5.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
+        "thinking-orbs": "^0.3.2",
       },
       "devDependencies": {
         "@tailwindcss/postcss": "^4.3.5",
@@ -18,9 +19,6 @@
         "@types/react-dom": "^19.3.0",
         "tailwindcss": "^4.3.5",
         "typescript": "^7.0.2",
-      },
-      "peerDependencies": {
-        "typescript": "^7",
       },
     },
   },
@@ -286,6 +284,8 @@
     "tailwindcss": ["tailwindcss@4.3.5", "", {}, "sha512-FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ=="],
 
     "tapable": ["tapable@2.3.6", "", {}, "sha512-PLvwBVHOkT+I3o03s88ZTNf9xid1+7kS5qGKxIXUsC8iEfpmvRYCzptLiajDcpbS8tVmMUlAFQk9NdgF1UUQWA=="],
+
+    "thinking-orbs": ["thinking-orbs@0.3.2", "", { "peerDependencies": { "react": ">=18.0.0" } }, "sha512-QZFeBaPEzqhjiZoXy961EvDgaXk2WgXacF3Rbz+Sj5IfzDzBvTC86vdREUHniBffYibJFKSwbfllxLUdI/Xv6g=="],
 
     "tslib": ["tslib@2.9.1", "", {}, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 

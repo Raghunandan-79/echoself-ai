@@ -11,6 +11,7 @@ import type {
   VoiceAvatarProfile,
 } from "@/lib/types";
 import DirectorTab from "./DirectorTab";
+import { FlashlightTracker } from "./FlashlightCard";
 import ModelsTab, { type ModelsSnapshot } from "./ModelsTab";
 import PlaygroundTab from "./PlaygroundTab";
 import ProfilesTab from "./ProfilesTab";
@@ -92,48 +93,54 @@ export default function StudioApp() {
       id: "profiles",
       label: "My Voices",
       badge: localClones.length,
-      icon: <Mic className="h-4 w-4" />,
+      icon: <Mic className="h-3.5 w-3.5" />,
     },
     {
       id: "director",
       label: "Voiceover Studio",
-      icon: <Wand2 className="h-4 w-4" />,
+      icon: <Wand2 className="h-3.5 w-3.5" />,
     },
     {
       id: "arena",
       label: "Script Lab",
-      icon: <Sparkles className="h-4 w-4" />,
+      icon: <Sparkles className="h-3.5 w-3.5" />,
     },
     {
       id: "report",
       label: "History",
       badge: runs.length > 0 ? runs.length : undefined,
-      icon: <Clock className="h-4 w-4" />,
+      icon: <Clock className="h-3.5 w-3.5" />,
     },
   ];
 
   return (
     <div className="min-h-screen text-slate-100">
-      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#070a12]/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+      <FlashlightTracker />
+
+      {/* Frosted floating top header */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#05080f]/75 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-3">
           {/* Brand */}
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-slate-950 shadow-lg shadow-emerald-500/20">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-300 via-emerald-400 to-teal-600 text-slate-950 shadow-[0_0_24px_rgba(52,211,153,0.28)]">
               <AudioLines className="h-5 w-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-white">EchoSelf</h1>
-                <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                <h1 className="text-sm font-semibold tracking-tight text-white">EchoSelf</h1>
+                <span className="rounded-full border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] font-medium text-slate-300">
                   Studio
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">Private voice cloning &amp; AI speech</p>
+              <p className="text-[11px] text-slate-400">Private AI Voice Workspace</p>
             </div>
           </div>
 
-          {/* Primary Pill Navigation */}
-          <nav className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1">
+          {/* Frosted Pill Navigation */}
+          <nav
+            aria-label="Primary sections"
+            className="glass-pill flex items-center gap-1 rounded-full border border-white/[0.09] p-1"
+          >
             {navItems.map((item) => {
               const active = tab === item.id;
               return (
@@ -144,15 +151,15 @@ export default function StudioApp() {
                   className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
                     active
                       ? "bg-white text-slate-950 shadow-sm"
-                      : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                      : "text-slate-300 hover:bg-white/[0.07] hover:text-white"
                   }`}
                 >
                   {item.icon}
                   <span>{item.label}</span>
                   {item.badge !== undefined && (
                     <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
-                        active ? "bg-slate-900/15 text-slate-900" : "bg-white/10 text-slate-300"
+                      className={`rounded-full px-1.5 text-[10px] font-semibold ${
+                        active ? "bg-slate-950/15 text-slate-900" : "bg-white/10 text-slate-300"
                       }`}
                     >
                       {item.badge}
@@ -163,19 +170,20 @@ export default function StudioApp() {
             })}
           </nav>
 
-          {/* Privacy Status + Discreet System Button */}
+          {/* Local Privacy Indicator + Diagnostics Icon */}
           <div className="flex items-center gap-2">
             <div
-              title="All your private voice clones stay exclusively on this laptop"
-              className="hidden items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 sm:flex"
+              title="All private voice clones are stored and generated exclusively on this laptop"
+              className="hidden items-center gap-1.5 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 sm:flex"
             >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
               On This Laptop
             </div>
             <button
               type="button"
               onClick={() => setTab("models")}
-              title="Engine Status & Diagnostics"
+              title="Engine Diagnostics"
               className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
                 tab === "models"
                   ? "border-white/30 bg-white text-slate-950"
@@ -188,41 +196,56 @@ export default function StudioApp() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-5 py-7">
-        {tab === "profiles" && (
-          <ProfilesTab
-            profiles={profiles}
-            localClones={localClones}
-            dgxClones={dgxClones}
-            dgxLimits={dgxLimits}
-            dgxPresets={dgxPresets}
-            onChanged={loadProfiles}
-            onLocalClonesChanged={loadLocalClones}
-            onClonesChanged={loadVoiceClones}
+      {/* Architectural nested-container workspace shell */}
+      <div className="mx-auto max-w-6xl px-3 sm:px-5">
+        <div className="rail-frame min-h-[calc(100vh-64px)] border-x border-white/[0.05] px-4 py-8 sm:px-7">
+          {/* Subtle top corner ticks */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-[1px] top-0 h-2.5 w-2.5 border-l border-t border-emerald-400/40"
           />
-        )}
-        {tab === "director" && (
-          <DirectorTab
-            profiles={profiles}
-            localClones={localClones}
-            dgxClones={dgxClones}
-            dgxPresets={dgxPresets}
-            onRunCreated={(r) => setRuns((prev) => [r, ...prev])}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-[1px] top-0 h-2.5 w-2.5 border-r border-t border-emerald-400/40"
           />
-        )}
-        {tab === "arena" && (
-          <PlaygroundTab onRunCreated={(r) => setRuns((prev) => [r, ...prev])} />
-        )}
-        {tab === "report" && (
-          <ReportTab
-            runs={runs}
-            snapshot={snapshot}
-            profilesCount={profiles.length}
-            onDeleteRun={handleDeleteRun}
-          />
-        )}
-        {tab === "models" && <ModelsTab snapshot={snapshot} onRefresh={loadModels} />}
-      </main>
+
+          <main>
+            {tab === "profiles" && (
+              <ProfilesTab
+                profiles={profiles}
+                localClones={localClones}
+                dgxClones={dgxClones}
+                dgxLimits={dgxLimits}
+                dgxPresets={dgxPresets}
+                onChanged={loadProfiles}
+                onLocalClonesChanged={loadLocalClones}
+                onClonesChanged={loadVoiceClones}
+              />
+            )}
+            {tab === "director" && (
+              <DirectorTab
+                profiles={profiles}
+                localClones={localClones}
+                dgxClones={dgxClones}
+                dgxPresets={dgxPresets}
+                onRunCreated={(r) => setRuns((prev) => [r, ...prev])}
+              />
+            )}
+            {tab === "arena" && (
+              <PlaygroundTab onRunCreated={(r) => setRuns((prev) => [r, ...prev])} />
+            )}
+            {tab === "report" && (
+              <ReportTab
+                runs={runs}
+                snapshot={snapshot}
+                profilesCount={profiles.length}
+                onDeleteRun={handleDeleteRun}
+              />
+            )}
+            {tab === "models" && <ModelsTab snapshot={snapshot} onRefresh={loadModels} />}
+          </main>
+        </div>
+      </div>
     </div>
   );
 }

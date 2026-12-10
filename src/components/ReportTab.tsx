@@ -2,6 +2,7 @@
 
 import { Download, Trash2 } from "lucide-react";
 import type { StudioRun } from "@/lib/types";
+import { GlassCard } from "./FlashlightCard";
 import type { ModelsSnapshot } from "./ModelsTab";
 
 export default function ReportTab({
@@ -43,8 +44,9 @@ export default function ReportTab({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white">History</h2>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="eyebrow text-emerald-400/90">Creations Archive</p>
+          <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">History</h2>
+          <p className="mt-1.5 text-sm text-slate-400">
             Replay past voiceovers, download audio clips, or review generated scripts.
           </p>
         </div>
@@ -60,17 +62,14 @@ export default function ReportTab({
       </div>
 
       {runs.length === 0 ? (
-        <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-12 text-center text-sm text-slate-400">
+        <GlassCard className="p-12 text-center text-sm text-slate-400">
           No creations yet. Head to <strong>Voiceover Studio</strong> or{" "}
           <strong>Script Lab</strong> to generate your first piece.
-        </div>
+        </GlassCard>
       ) : (
         <div className="space-y-3">
           {runs.map((r) => (
-            <div
-              key={r.id}
-              className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 transition hover:border-white/[0.14]"
-            >
+            <GlassCard key={r.id} className="p-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -118,7 +117,7 @@ export default function ReportTab({
                   </a>
                 </div>
               )}
-            </div>
+            </GlassCard>
           ))}
         </div>
       )}

@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Image as ImageIcon, Loader2, Sparkles } from "lucide-react";
+import { Check, Copy, Image as ImageIcon, Sparkles } from "lucide-react";
+import { ThinkingOrb } from "thinking-orbs";
 import type { StudioRun } from "@/lib/types";
+import { GlassCard } from "./FlashlightCard";
 
 const WRITER_OPTIONS = [
   { id: "llama3.1:8b", label: "Balanced Writer", tag: "Natural & Fast" },
@@ -76,17 +78,16 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
   return (
     <div className="space-y-6">
       <div className="max-w-2xl">
-        <h2 className="text-2xl font-bold tracking-tight text-white">Script Lab</h2>
-        <p className="mt-1 text-sm text-slate-400">
+        <p className="eyebrow text-emerald-400/90">Multi-Writer Comparison</p>
+        <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">Script Lab</h2>
+        <p className="mt-1.5 text-sm text-slate-400">
           Compare multiple AI writing styles side-by-side to find the exact tone before turning it
           into speech.
         </p>
       </div>
 
-      <form
-        onSubmit={handleRun}
-        className="space-y-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 shadow-xl shadow-black/20"
-      >
+      <GlassCard className="p-5">
+        <form onSubmit={handleRun} className="space-y-4">
         <div className="flex flex-wrap gap-2">
           {WRITER_OPTIONS.map((w) => {
             const active = selected.includes(w.id);
@@ -126,24 +127,29 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
           <button
             type="submit"
             disabled={loading}
-            className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 px-5 py-2 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-2 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.25)] transition hover:brightness-110 disabled:opacity-50"
           >
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {loading ? (
+              <ThinkingOrb state="composing" size={20} theme="light" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
+            )}
             {loading ? "Writing..." : "Generate Variations"}
           </button>
         </div>
 
         {error && <p className="text-xs text-rose-400">{error}</p>}
       </form>
+      </GlassCard>
 
       {run && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {run.outputs.map((out) => {
             const meta = WRITER_OPTIONS.find((w) => w.id === out.model);
             return (
-              <div
+              <GlassCard
                 key={out.model}
-                className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5"
+                className="flex flex-col justify-between p-5"
               >
                 <div>
                   <div className="mb-3 flex items-center justify-between">
@@ -185,7 +191,7 @@ export default function PlaygroundTab({ onRunCreated }: { onRunCreated: (run: St
                     </p>
                   )}
                 </div>
-              </div>
+              </GlassCard>
             );
           })}
         </div>

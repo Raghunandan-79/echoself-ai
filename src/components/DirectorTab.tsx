@@ -9,11 +9,12 @@ import {
   Copy,
   Download,
   Image as ImageIcon,
-  Loader2,
   ShieldCheck,
   Sparkles,
   Volume2,
 } from "lucide-react";
+import { ThinkingOrb } from "thinking-orbs";
+import { GlassCard } from "./FlashlightCard";
 import type {
   DgxVoiceClone,
   DgxVoicePreset,
@@ -167,14 +168,17 @@ export default function DirectorTab({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-white">Voiceover Studio</h2>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="eyebrow text-emerald-400/90">Cross-Modal Production</p>
+          <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">
+            Voiceover Studio
+          </h2>
+          <p className="mt-1.5 max-w-xl text-sm text-slate-400">
             Describe your scene or message—EchoSelf writes the script and speaks it in your chosen
             voice.
           </p>
         </div>
 
-        <div className="flex rounded-full border border-white/[0.08] bg-white/[0.03] p-1 text-xs">
+        <div className="glass-pill flex rounded-full border border-white/[0.08] p-1 text-xs">
           <button
             type="button"
             onClick={() => setMode("director")}
@@ -196,11 +200,9 @@ export default function DirectorTab({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 shadow-xl shadow-black/20 lg:col-span-5"
-        >
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <GlassCard className="p-6 lg:col-span-5">
+          <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-slate-300">
               What should the speaker talk about?
@@ -419,11 +421,11 @@ export default function DirectorTab({
           <button
             type="submit"
             disabled={loading}
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-3 text-sm font-semibold text-slate-950 shadow-[0_8px_28px_rgba(52,211,153,0.28)] transition hover:brightness-110 disabled:opacity-50"
           >
             {loading ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <ThinkingOrb state="composing" size={20} theme="light" aria-hidden="true" />
                 Creating Your Voiceover...
               </>
             ) : (
@@ -434,24 +436,33 @@ export default function DirectorTab({
             )}
           </button>
         </form>
+        </GlassCard>
 
         {/* Output Panel */}
         <div className="space-y-4 lg:col-span-7">
           {!latestRun ? (
-            <div className="flex h-full min-h-[360px] flex-col items-center justify-center rounded-2xl border border-white/[0.07] bg-white/[0.02] p-10 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-                <Clapperboard className="h-6 w-6" />
-              </div>
-              <h3 className="text-base font-semibold text-white">Ready to create</h3>
+            <GlassCard className="flex h-full min-h-[380px] flex-col items-center justify-center p-10 text-center">
+              {loading ? (
+                <div className="mb-4">
+                  <ThinkingOrb state="shaping" size={64} theme="dark" aria-label="Creating voiceover" />
+                </div>
+              ) : (
+                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/20 bg-emerald-500/10 text-emerald-400">
+                  <Clapperboard className="h-6 w-6" />
+                </div>
+              )}
+              <h3 className="text-base font-semibold text-white">
+                {loading ? "Producing your voiceover…" : "Ready to create"}
+              </h3>
               <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-400">
                 Choose a voice, set the length, and click <strong>Generate Voiceover</strong> to get
                 a polished script and ready-to-download audio.
               </p>
-            </div>
+            </GlassCard>
           ) : (
             <div className="space-y-4">
               {latestRun.synthesizedAudioUrl && (
-                <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 to-teal-500/5 p-5">
+                <GlassCard className="p-5">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="text-xs font-semibold text-emerald-300">
@@ -476,11 +487,11 @@ export default function DirectorTab({
                       {latestRun.sttTranscript}&rdquo;
                     </p>
                   )}
-                </div>
+                </GlassCard>
               )}
 
               {latestRun.generatedScript && (
-                <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
+                <GlassCard className="p-5">
                   <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-300">Spoken Script</span>
                     <div className="flex items-center gap-2">
@@ -511,11 +522,11 @@ export default function DirectorTab({
                   <p className="whitespace-pre-wrap text-sm leading-relaxed text-white">
                     {latestRun.generatedScript}
                   </p>
-                </div>
+                </GlassCard>
               )}
 
               {parsedCues.length > 0 && (
-                <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
+                <GlassCard className="p-5">
                   <h4 className="mb-3 text-xs font-semibold text-slate-300">
                     Suggested Delivery Cues
                   </h4>
@@ -537,18 +548,18 @@ export default function DirectorTab({
                       </div>
                     ))}
                   </div>
-                </div>
+                </GlassCard>
               )}
 
               {latestRun.critiqueAndRefinement && (
-                <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5">
+                <GlassCard className="p-5">
                   <h4 className="mb-1.5 text-xs font-semibold text-slate-300">
                     Delivery &amp; Pacing Tips
                   </h4>
                   <p className="whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
                     {latestRun.critiqueAndRefinement}
                   </p>
-                </div>
+                </GlassCard>
               )}
 
               <div>
