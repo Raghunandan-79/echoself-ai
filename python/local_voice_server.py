@@ -30,10 +30,12 @@ app = FastAPI(title="EchoSelf Local Voice Engine", version="1.0.0")
 _tts_lock = threading.Lock()
 _stt_lock = threading.Lock()
 _avatar_lock = threading.Lock()
+_yolo_lock = threading.Lock()
 _chatterbox = None
 _whisper = None
 _wav2lip_sess = None
 _gfpgan_sess = None
+_yolo_sess = None
 _mel_basis = None
 _face_cache: dict = {}
 
@@ -41,6 +43,23 @@ AVATAR_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "echoself_ava
 WAV2LIP_URL = "https://huggingface.co/bluefoxcreation/Wav2lip-Onnx/resolve/main/wav2lip_gan.onnx"
 YUNET_URL = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
 GFPGAN_URL = "https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx"
+YOLOV8_URL = "https://huggingface.co/Kalray/yolov8/resolve/main/yolov8s.onnx"
+
+COCO_CLASSES = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog",
+    "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
+    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite",
+    "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket", "bottle",
+    "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant",
+    "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors",
+    "teddy bear", "hair drier", "toothbrush",
+]
+_BG_FURNITURE_CLASSES = {
+    "chair", "couch", "bed", "dining table", "toilet", "tv", "refrigerator", "oven", "sink", "microwave"
+}
 
 
 def get_chatterbox():
@@ -840,10 +859,136 @@ def avatar_render(req: AvatarRenderRequest):
             os.remove(tmp_wav)
 
 
+def get_yolov8():
+    global _yolo_sess
+    if _yolo_sess is None:
+        import urllib.request
+        import onnxruntime as ort
+
+        os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
+        yolo_path = os.path.join(AVATAR_CACHE_DIR, "yolov8s.onnx")
+        if not os.path.exists(yolo_path) or os.path.getsize(yolo_path) < 1_000_000:
+            urllib.request.urlretrieve(YOLOV8_URL, yolo_path)
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 4
+        _yolo_sess = ort.InferenceSession(
+            yolo_path, sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+    return _yolo_sess
+
+
+class VisionDetectRequest(BaseModel):
+    image_base64: str
+    conf_threshold: float = 0.28
+    iou_threshold: float = 0.45
+
+
+@app.post("/vision/detect")
+def vision_detect(req: VisionDetectRequest):
+    import base64
+    import cv2
+
+    started = time.time()
+    raw_b64 = (req.image_base64 or "").strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="image_base64 is required")
+
+    try:
+        img_bytes = base64.b64decode(raw_b64)
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(status_code=400, detail="Invalid image payload")
+
+        h, w = img.shape[:2]
+        scale = min(640.0 / float(w), 640.0 / float(h))
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
+        dw, dh = (640 - nw) // 2, (640 - nh) // 2
+        canvas[dh : dh + nh, dw : dw + nw] = resized
+
+        inp = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        inp = np.transpose(inp, (2, 0, 1))[np.newaxis, ...]
+
+        with _yolo_lock:
+            sess = get_yolov8()
+            pred = sess.run(None, {sess.get_inputs()[0].name: inp})[0][0].T
+
+        scores = np.max(pred[:, 4:], axis=1)
+        conf_th = max(0.15, min(0.95, float(req.conf_threshold)))
+        keep = scores >= conf_th
+        pred = pred[keep]
+        scores = scores[keep]
+        cls_ids = np.argmax(pred[:, 4:], axis=1)
+
+        boxes = []
+        objects = []
+        if len(pred) > 0:
+            for i in range(len(pred)):
+                cx, cy, bw, bh = pred[i, :4]
+                x1 = (cx - bw * 0.5 - dw) / scale
+                y1 = (cy - bh * 0.5 - dh) / scale
+                boxes.append([float(x1), float(y1), float(bw / scale), float(bh / scale)])
+
+            idxs = cv2.dnn.NMSBoxes(boxes, scores.tolist(), conf_th, float(req.iou_threshold))
+            if len(idxs) > 0:
+                for i in idxs.flatten():
+                    cid = int(cls_ids[i])
+                    label = COCO_CLASSES[cid] if cid < len(COCO_CLASSES) else f"class_{cid}"
+                    bx, by, bw_orig, bh_orig = boxes[i]
+                    nx1 = max(0.0, min(1.0, bx / float(w)))
+                    ny1 = max(0.0, min(1.0, by / float(h)))
+                    nx2 = max(0.0, min(1.0, (bx + bw_orig) / float(w)))
+                    ny2 = max(0.0, min(1.0, (by + bh_orig) / float(h)))
+                    ocx = (nx1 + nx2) * 0.5
+                    ocy = (ny1 + ny2) * 0.5
+                    center_dist = float(np.hypot(ocx - 0.5, ocy - 0.52))
+                    conf = round(float(scores[i]), 3)
+                    is_person = label == "person"
+                    is_bg = label in _BG_FURNITURE_CLASSES
+                    # Score higher when foreground held item near camera center & not furniture/person
+                    held_score = (
+                        0.0
+                        if is_person
+                        else conf * (0.45 if is_bg else 1.35) * max(0.25, 1.1 - center_dist)
+                    )
+                    objects.append(
+                        {
+                            "label": label,
+                            "confidence": conf,
+                            "boxNorm": [round(nx1, 3), round(ny1, 3), round(nx2, 3), round(ny2, 3)],
+                            "isPerson": is_person,
+                            "isBackgroundFurniture": is_bg,
+                            "heldScore": round(held_score, 3),
+                        }
+                    )
+
+        objects.sort(key=lambda o: (o["isPerson"], -o["heldScore"], -o["confidence"]))
+        held_objects = [o for o in objects if not o["isPerson"] and not o["isBackgroundFurniture"]]
+        if not held_objects:
+            held_objects = [o for o in objects if not o["isPerson"]]
+
+        return {
+            "ok": True,
+            "model": "yolov8s.onnx",
+            "objects": objects,
+            "heldObjects": held_objects,
+            "latency_ms": int((time.time() - started) * 1000),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    # Pre-warm faster-whisper in background so first live speech turn has zero cold-load latency
+    # Pre-warm faster-whisper and YOLOv8s ONNX in background for zero cold-start latency
     threading.Thread(target=lambda: get_whisper(), daemon=True).start()
+    threading.Thread(target=lambda: get_yolov8(), daemon=True).start()
     port = int(os.environ.get("LOCAL_VOICE_PORT", "8787"))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

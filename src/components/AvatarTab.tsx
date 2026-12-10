@@ -1410,20 +1410,30 @@ export default function AvatarTab({
                     type="button"
                     onClick={async () => {
                       try {
-                        const resp = await fetch("/api/uploads/av_companion_01_front.jpg");
+                        const isMaleSel =
+                          newVoiceId === "local_win_david" ||
+                          /\b(david|raj|raghu|amay|deepak|rohit|karan|male)\b/i.test(
+                            localClones.find((c) => c.voice_id === newVoiceId)?.name || "",
+                          );
+                        const presetFile = isMaleSel
+                          ? "av_companion_male_front.jpg"
+                          : "av_companion_01_front.jpg";
+                        const resp = await fetch(`/api/uploads/${presetFile}`);
                         if (resp.ok) {
                           const blob = await resp.blob();
                           handlePhotoSelect(
-                            new File([blob], "studio_companion.jpg", { type: "image/jpeg" }),
+                            new File([blob], presetFile, { type: "image/jpeg" }),
                           );
                           setGenSample(false);
-                          if (!newName.trim()) setNewName("Aria Companion");
+                          if (!newName.trim()) {
+                            setNewName(isMaleSel ? "Aarav Companion" : "Aria Companion");
+                          }
                         }
                       } catch {}
                     }}
                     className="mt-2.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/20"
                   >
-                    Use Studio Companion Portrait (Default)
+                    Use Studio Companion Portrait (Matches Voice Gender)
                   </button>
 
                   <p className="mt-2 text-[11px] text-slate-400">
@@ -1466,15 +1476,15 @@ export default function AvatarTab({
                       onChange={(e) => setNewVoiceId(e.target.value)}
                       className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2 text-xs text-white"
                     >
-                      <optgroup label="Fast Built-in Laptop Voices (~0.8s)">
-                        <option value="local_win_zira">Zira — Fast Laptop Female</option>
-                        <option value="local_win_david">David — Fast Laptop Male</option>
+                      <optgroup label="Fast Built-in Laptop Voices (~0.5s)">
+                        <option value="local_win_zira">Zira — Fast Laptop Female (~0.5s)</option>
+                        <option value="local_win_david">David — Fast Laptop Male (~0.5s)</option>
                       </optgroup>
                       {localClones.length > 0 && (
-                        <optgroup label="My Cloned Laptop Voices (Offline)">
+                        <optgroup label="My Cloned Laptop Voices (~35s CPU)">
                           {localClones.map((c) => (
                             <option key={c.voice_id} value={c.voice_id}>
-                              {c.name} (Private)
+                              {c.name} (Private Clone · ~35s CPU)
                             </option>
                           ))}
                         </optgroup>
@@ -1571,29 +1581,49 @@ export default function AvatarTab({
                       const nextId = e.target.value;
                       const nextLabel =
                         e.target.options[e.target.selectedIndex]?.text || nextId;
+                      const isMaleVoice =
+                        nextId === "local_win_david" ||
+                        /\b(david|raj|raghu|amay|deepak|rohit|karan|male)\b/i.test(nextLabel);
+                      const isStudioFace =
+                        activeAvatar.photoFileName === "av_companion_01_front.jpg" ||
+                        activeAvatar.photoFileName === "av_companion_male_front.jpg";
+                      const targetPhoto = isStudioFace
+                        ? isMaleVoice
+                          ? "av_companion_male_front.jpg"
+                          : "av_companion_01_front.jpg"
+                        : undefined;
+                      const targetName =
+                        activeAvatar.id === "av_companion_01" || activeAvatar.id === "av_companion_male"
+                          ? isMaleVoice
+                            ? "Aarav Companion"
+                            : "Aria Companion"
+                          : undefined;
+
                       await fetch("/api/avatar", {
                         method: "PATCH",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                           id: activeAvatar.id,
+                          name: targetName,
+                          photoFileName: targetPhoto,
                           voiceId: nextId,
                           voiceLabel: nextLabel,
                         }),
                       });
                       await loadAvatars();
                     }}
-                    title="Switch Voice (Only local voices on your laptop)"
+                    title="Switch Voice (Auto-matches Male/Female Studio Avatar)"
                     className="hidden max-w-[185px] truncate rounded-full border border-white/[0.1] bg-black/50 px-2.5 py-0.5 text-[11px] text-emerald-300 sm:block"
                   >
-                    <optgroup label="Fast Laptop Voices (~0.8s)">
-                      <option value="local_win_zira">Zira — Fast Laptop Female</option>
-                      <option value="local_win_david">David — Fast Laptop Male</option>
+                    <optgroup label="Fast Laptop Voices (~0.5s)">
+                      <option value="local_win_zira">Zira — Fast Laptop Female (~0.5s)</option>
+                      <option value="local_win_david">David — Fast Laptop Male (~0.5s)</option>
                     </optgroup>
                     {localClones.length > 0 && (
-                      <optgroup label="My Cloned Laptop Voices">
+                      <optgroup label="My Cloned Laptop Voices (~35s CPU)">
                         {localClones.map((c) => (
                           <option key={c.voice_id} value={c.voice_id}>
-                            {c.name} (Private)
+                            {c.name} (Clone · ~35s CPU)
                           </option>
                         ))}
                       </optgroup>
@@ -1717,7 +1747,7 @@ export default function AvatarTab({
               {visionCamOn ? (
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {/* Left Card: Live User Camera + Mic Level Bar */}
+                    {/* Left Card: Live User Camera + Mic Bar */}
                     <div className="relative flex aspect-[4/3] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-black">
                       <video
                         ref={visionVideoRef}
@@ -1726,6 +1756,7 @@ export default function AvatarTab({
                         muted
                         className="h-full w-full scale-x-[-1] object-cover"
                       />
+
                       <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full bg-zinc-950/80 border border-white/10 px-2.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-md">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                         You · Live Camera
@@ -1748,6 +1779,15 @@ export default function AvatarTab({
                         photoUrl={`/api/uploads/${activeAvatar.photoFileName}`}
                         landmarks={activeAvatar.landmarks}
                         state={avatarState}
+                        expression={
+                          avatarState === "PROCESSING"
+                            ? "thinking"
+                            : avatarState === "LISTENING"
+                              ? "listening"
+                              : /\?\s*$/.test(messages[messages.length - 1]?.text || "")
+                                ? "curious"
+                                : "happy"
+                        }
                         audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
                         liveMediaStream={liveCallStream}
                         muted={muted}
@@ -1829,6 +1869,15 @@ export default function AvatarTab({
                       photoUrl={`/api/uploads/${activeAvatar.photoFileName}`}
                       landmarks={activeAvatar.landmarks}
                       state={avatarState}
+                      expression={
+                        avatarState === "PROCESSING"
+                          ? "thinking"
+                          : avatarState === "LISTENING"
+                            ? "listening"
+                            : /\?\s*$/.test(messages[messages.length - 1]?.text || "")
+                              ? "curious"
+                              : "happy"
+                      }
                       audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
                       liveMediaStream={liveCallStream}
                       muted={muted}

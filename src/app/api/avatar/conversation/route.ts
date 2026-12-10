@@ -11,7 +11,23 @@ import {
 } from "@/lib/avatar-store";
 import { getUploadsDir } from "@/lib/db";
 import { callDgxChat, type ChatContentPart, transcribeDgxStt } from "@/lib/dgx";
-import { transcribeLocalAudio } from "@/lib/local-engine";
+import { detectLocalObjects, transcribeLocalAudio, type YoloDetectedObject } from "@/lib/local-engine";
+
+function formatArticle(noun: string): string {
+  return /^[aeiou]/i.test(noun) ? `an ${noun}` : `a ${noun}`;
+}
+
+function buildFastYoloReply(held: YoloDetectedObject[], userAsk: string): string {
+  const top = held[0];
+  const confPct = Math.round(top.confidence * 100);
+  if (held.length >= 2 && held[1].confidence >= 0.42 && held[1].label !== top.label) {
+    return `You are holding ${formatArticle(top.label)}, and I also spot ${formatArticle(held[1].label)} in view.`;
+  }
+  if (/hand|holding|hold/i.test(userAsk)) {
+    return `You are holding ${formatArticle(top.label)}.`;
+  }
+  return `I see ${formatArticle(top.label)} right in front of the camera (${confPct}% confidence).`;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -144,59 +160,114 @@ export async function POST(req: NextRequest) {
       }));
 
     const hasCameraFrame = cameraFrameDataUrl.startsWith("data:image/");
-    const targetModel = hasCameraFrame
-      ? "qwen3-vl:8b-instruct"
-      : preferredModel || "llama3.1:8b";
+    let yoloObjects: YoloDetectedObject[] = [];
+    let yoloHeld: YoloDetectedObject[] = [];
+    let yoloLatencyMs: number | undefined;
 
-    const systemPrompt = [
-      `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
-      avatar.personalityPrompt,
-      "",
-      hasCameraFrame
-        ? [
-            "LIVE CAMERA VISION ACTIVE:",
-            "- You can SEE the attached live webcam frame from the user right now.",
-            "- Answer directly and concisely about what is in their hand (phone, case, pen, bottle, book, etc.), gesture, or room.",
-            "- If you see a question, math problem, text, or code, read it and give the exact correct answer right away.",
-            "- Keep replies natural and conversational (1–2 crisp sentences like a live video call). Do NOT ask interview questions.",
-          ].join("\n")
-        : "Be a warm, natural conversational assistant in 1–2 crisp sentences. Do NOT interview the user.",
-      "",
-      "MEMORY & STYLE RULES:",
-      "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
-      "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
-      "",
-      "Personal Memories:",
-      memoryContext,
-    ].join("\n");
-
-    const userContent: string | ChatContentPart[] = hasCameraFrame
-      ? [
-          { type: "text", text: effectiveText },
-          { type: "image_url", image_url: { url: cameraFrameDataUrl } },
-        ]
-      : effectiveText;
-
-    const llmRes = await callDgxChat({
-      model: targetModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...historyTurns,
-        { role: "user", content: userContent },
-      ],
-      temperature: hasCameraFrame ? 0.25 : 0.45,
-      maxTokens: hasCameraFrame ? 105 : 180,
-      timeoutMs: hasCameraFrame ? 25000 : 18000,
-    });
-
-    if (!llmRes.ok || !llmRes.content) {
-      return NextResponse.json(
-        { ok: false, error: llmRes.error || "Conversational AI unavailable right now." },
-        { status: 502 },
-      );
+    if (hasCameraFrame) {
+      const yolo = await detectLocalObjects({
+        imageBase64: cameraFrameDataUrl,
+        confThreshold: 0.28,
+      });
+      if (yolo.ok) {
+        yoloObjects = yolo.objects;
+        yoloHeld = yolo.heldObjects;
+        yoloLatencyMs = yolo.latencyMs;
+      }
     }
 
-    const replyText = llmRes.content.trim();
+    const needsDetailOrText =
+      /\b(read|solve|answer|math|calculate|equation|text|written|word|brand|logo|model|company|color|explain|why|how|mean|meaning|count|many|say|written)\b/i.test(
+        effectiveText,
+      );
+    const isObjectIdentifyQuestion =
+      /\b(hand|holding|hold|object|objects|see|front of|showing|what is this|what's this|what is that|what's that|identify|detect|anything)\b/i.test(
+        effectiveText,
+      );
+
+    let replyText = "";
+    let modelUsed = preferredModel || "llama3.1:8b";
+    let llmLatencyMs = 0;
+
+    // Lightning-fast YOLOv8s path (<200ms) when identifying a clear foreground object without text/brand/math queries
+    if (
+      !proactiveCheck &&
+      hasCameraFrame &&
+      isObjectIdentifyQuestion &&
+      !needsDetailOrText &&
+      yoloHeld.length > 0 &&
+      yoloHeld[0].confidence >= 0.4
+    ) {
+      replyText = buildFastYoloReply(yoloHeld, effectiveText);
+      modelUsed = "yolov8s-onnx-local";
+      llmLatencyMs = yoloLatencyMs ?? 180;
+    } else {
+      const targetModel = hasCameraFrame
+        ? "qwen3-vl:8b-instruct"
+        : preferredModel || "llama3.1:8b";
+
+      const yoloSummary =
+        yoloObjects.length > 0
+          ? yoloObjects
+              .slice(0, 6)
+              .map((o) => `${o.label} (${Math.round(o.confidence * 100)}%)`)
+              .join(", ")
+          : "no high-confidence COCO objects detected";
+
+      const systemPrompt = [
+        `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
+        avatar.personalityPrompt,
+        "",
+        hasCameraFrame
+          ? [
+              "LIVE CAMERA VISION ACTIVE:",
+              `- Local YOLOv8s object detector saw: ${yoloSummary}.`,
+              "- Look directly at the attached live webcam frame together with those YOLOv8 detections.",
+              "- If YOLOv8 clearly detected a held object (e.g. cell phone, bottle, cup, book, mouse, remote), confirm it clearly and answer any extra detail requested (brand, text, color, math answer).",
+              "- If a question, equation, or text is visible, read it and give the exact correct answer right away.",
+              "- Keep replies concise and natural (1–2 crisp spoken sentences, plain text only).",
+            ].join("\n")
+          : "Be a warm, natural conversational assistant in 1–2 crisp sentences. Do NOT interview the user.",
+        "",
+        "MEMORY & STYLE RULES:",
+        "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
+        "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
+        "",
+        "Personal Memories:",
+        memoryContext,
+      ].join("\n");
+
+      const userContent: string | ChatContentPart[] = hasCameraFrame
+        ? [
+            { type: "text", text: effectiveText },
+            { type: "image_url", image_url: { url: cameraFrameDataUrl } },
+          ]
+        : effectiveText;
+
+      const llmRes = await callDgxChat({
+        model: targetModel,
+        messages: [
+          { role: "system", content: systemPrompt },
+          ...historyTurns,
+          { role: "user", content: userContent },
+        ],
+        temperature: hasCameraFrame ? 0.25 : 0.45,
+        maxTokens: hasCameraFrame ? 105 : 180,
+        timeoutMs: hasCameraFrame ? 25000 : 18000,
+      });
+
+      if (!llmRes.ok || !llmRes.content) {
+        return NextResponse.json(
+          { ok: false, error: llmRes.error || "Conversational AI unavailable right now." },
+          { status: 502 },
+        );
+      }
+
+      replyText = llmRes.content.trim();
+      modelUsed = llmRes.model;
+      llmLatencyMs = llmRes.latencyMs;
+    }
+
     const media = await synthesizeAvatarSpeechAndVideo({
       avatar,
       text: replyText,
@@ -222,10 +293,13 @@ export async function POST(req: NextRequest) {
       ok: true,
       userMessage,
       assistantMessage,
-      modelUsed: llmRes.model,
+      modelUsed,
       sawCamera: hasCameraFrame,
+      yoloDetections: yoloObjects,
+      yoloHeldObjects: yoloHeld,
+      yoloLatencyMs,
       sttLatencyMs,
-      llmLatencyMs: llmRes.latencyMs,
+      llmLatencyMs,
       ttsLatencyMs: media.ttsLatencyMs,
       lipSyncLatencyMs: media.lipSyncLatencyMs,
       memoriesUsed: relevantMemories,

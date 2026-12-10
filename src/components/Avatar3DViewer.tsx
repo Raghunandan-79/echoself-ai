@@ -6,12 +6,14 @@ import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import type { AvatarLandmarks } from "@/lib/types";
 
 export type Avatar3DStyle = "photo3d" | "animated";
+export type AvatarExpression = "neutral" | "happy" | "curious" | "thinking" | "listening";
 
 interface Avatar3DViewerProps {
   avatarName: string;
   photoUrl: string;
   landmarks?: AvatarLandmarks;
   state: "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
+  expression?: AvatarExpression;
   audioUrl?: string | null;
   liveMediaStream?: MediaStream | null;
   muted?: boolean;
@@ -24,6 +26,7 @@ export function Avatar3DViewer({
   photoUrl,
   landmarks,
   state,
+  expression = "happy",
   audioUrl,
   liveMediaStream = null,
   muted = false,
@@ -38,7 +41,9 @@ export function Avatar3DViewer({
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const headGroupRef = useRef<THREE.Group | null>(null);
   const stateRef = useRef(state);
+  const exprRef = useRef<AvatarExpression>(expression);
   stateRef.current = state;
+  exprRef.current = expression;
 
   const [exportingGlb, setExportingGlb] = useState(false);
   const [glbNote, setGlbNote] = useState<string | null>(null);
@@ -86,6 +91,10 @@ export function Avatar3DViewer({
     let basePos: Float32Array | null = null;
     let mouthLowerWeights: Float32Array | null = null;
     let mouthUpperWeights: Float32Array | null = null;
+    let mouthCornerWeights: Float32Array | null = null;
+    let mouthCornerSide: Float32Array | null = null;
+    let browRightWeights: Float32Array | null = null;
+    let browLeftWeights: Float32Array | null = null;
     let eyeWeights: Float32Array | null = null;
     let faceHeightWorld = 1.0;
 
@@ -106,13 +115,12 @@ export function Avatar3DViewer({
         const imgH = landmarks?.height || (texture.image as HTMLImageElement)?.height || 720;
         const imgAspect = Math.max(0.55, Math.min(1.6, imgW / Math.max(1, imgH)));
 
-        // Scale portrait mesh cleanly to cover video-call tile without awkward black sidebars
         const visH = 2.0 * Math.tan((fov * Math.PI) / 360) * camera.position.z;
         const visW = visH * viewAspect;
         const planeW = Math.max(visW * 1.06, visH * imgAspect * 1.04);
         const planeH = planeW / imgAspect;
 
-        const geom = new THREE.PlaneGeometry(planeW, planeH, 72, 72);
+        const geom = new THREE.PlaneGeometry(planeW, planeH, 80, 80);
         const pos = geom.attributes.position as THREE.BufferAttribute;
         const uv = geom.attributes.uv as THREE.BufferAttribute;
         const count = pos.count;
@@ -124,7 +132,6 @@ export function Avatar3DViewer({
         const fry = fBox ? Math.max(0.16, (fBox[3] * 0.56) / imgH) : 0.24;
         faceHeightWorld = fry * 2.0 * planeH;
 
-        // Center camera vertically near eye/nose/smile line so portrait sits naturally in video-call frame
         const verticalShift = (fcy - 0.44) * planeH;
         rootGroup.position.y = verticalShift;
 
@@ -149,6 +156,10 @@ export function Avatar3DViewer({
 
         mouthLowerWeights = new Float32Array(count);
         mouthUpperWeights = new Float32Array(count);
+        mouthCornerWeights = new Float32Array(count);
+        mouthCornerSide = new Float32Array(count);
+        browRightWeights = new Float32Array(count);
+        browLeftWeights = new Float32Array(count);
         eyeWeights = new Float32Array(count);
 
         for (let i = 0; i < count; i++) {
@@ -184,16 +195,46 @@ export function Avatar3DViewer({
 
           pos.setZ(i, z);
 
+          // 1) Lower lip & chin jaw articulation
           const dJaw = Math.hypot((u - mx) / (mw * 0.90), (iy - (my + mw * 0.25)) / (mw * 0.62));
           if (dJaw < 1.0 && iy >= my - mw * 0.04) {
             mouthLowerWeights[i] = Math.pow(Math.cos((dJaw * Math.PI) / 2), 1.45);
           }
+          // 2) Upper lip articulation
           const dUp = Math.hypot((u - mx) / (mw * 0.68), (iy - (my - mw * 0.06)) / (mw * 0.20));
           if (dUp < 1.0 && iy <= my + mw * 0.06) {
             mouthUpperWeights[i] = Math.pow(Math.cos((dUp * Math.PI) / 2), 1.6);
           }
+          // 3) Smile corner & cheek lift around mouthRight & mouthLeft
+          for (const [cx, cy, sgn] of [
+            [mrPt[0], mrPt[1], -1],
+            [mlPt[0], mlPt[1], 1],
+          ] as const) {
+            const dc = Math.hypot((u - cx) / (mw * 0.46), (iy - cy) / (mw * 0.36));
+            if (dc < 1.0) {
+              const wCorner = Math.pow(Math.cos((dc * Math.PI) / 2), 1.5);
+              if (wCorner > mouthCornerWeights[i]) {
+                mouthCornerWeights[i] = wCorner;
+                mouthCornerSide[i] = sgn;
+              }
+            }
+          }
+          // 4) Eyebrow expression weights above right & left eyes
+          const brD = Math.hypot(
+            (u - rxEye[0]) / (frx * 0.28),
+            (iy - (rxEye[1] - fry * 0.21)) / (fry * 0.11),
+          );
+          if (brD < 1.0) browRightWeights[i] = Math.cos((brD * Math.PI) / 2);
+
+          const blD = Math.hypot(
+            (u - lxEye[0]) / (frx * 0.28),
+            (iy - (lxEye[1] - fry * 0.21)) / (fry * 0.11),
+          );
+          if (blD < 1.0) browLeftWeights[i] = Math.cos((blD * Math.PI) / 2);
+
+          // 5) Upper eyelid blink weights
           for (const [ex, ey] of [rxEye, lxEye]) {
-            const db = Math.hypot((u - ex) / (frx * 0.18), (iy - (ey - fry * 0.03)) / (fry * 0.08));
+            const db = Math.hypot((u - ex) / (frx * 0.19), (iy - (ey - fry * 0.03)) / (fry * 0.09));
             if (db < 1.0 && iy <= ey + fry * 0.03) {
               eyeWeights[i] = Math.max(eyeWeights[i], Math.cos((db * Math.PI) / 2));
             }
@@ -218,7 +259,15 @@ export function Avatar3DViewer({
 
     const freqBuf = new Uint8Array(128);
     let smoothMouth = 0;
+    let smoothSmile = 0.2;
+    let smoothBrowR = 0;
+    let smoothBrowL = 0;
     const clockStart = performance.now();
+
+    // Organic irregular single + double blink scheduler
+    let nextBlinkAt = 2.4;
+    let blinkEndAt = -1;
+    let doDoubleBlink = false;
 
     const animate = () => {
       if (disposed) return;
@@ -226,6 +275,7 @@ export function Avatar3DViewer({
 
       const t = (performance.now() - clockStart) * 0.001;
       const curState = stateRef.current;
+      const curExpr = exprRef.current;
 
       let rawOpen = 0;
       if (liveAnalyserRef.current) {
@@ -242,41 +292,107 @@ export function Avatar3DViewer({
         rawOpen = 0.25 + 0.25 * Math.abs(Math.sin(t * 9.5) * Math.cos(t * 4.2));
       }
 
-      smoothMouth = smoothMouth * 0.62 + rawOpen * 0.38;
+      smoothMouth = smoothMouth * 0.60 + rawOpen * 0.40;
 
-      const blinkCycle = t % 3.6;
+      // Natural organic blinking with occasional double-blinks
+      if (t >= nextBlinkAt && blinkEndAt < t) {
+        blinkEndAt = t + 0.16;
+        if (!doDoubleBlink && Math.random() < 0.22) {
+          doDoubleBlink = true;
+          nextBlinkAt = t + 0.28;
+        } else {
+          doDoubleBlink = false;
+          nextBlinkAt = t + 2.6 + Math.random() * 2.4;
+        }
+      }
       let blinkVal = 0;
-      if (blinkCycle > 3.42) {
-        blinkVal = Math.sin(((blinkCycle - 3.42) / 0.18) * Math.PI);
+      if (t <= blinkEndAt) {
+        blinkVal = Math.sin(((blinkEndAt - t) / 0.16) * Math.PI);
       }
 
-      if (photoMesh && basePos && mouthLowerWeights && mouthUpperWeights && eyeWeights) {
+      // Compute target natural facial expressions cleanly by state & emotion
+      let targetSmile = curExpr === "happy" ? 0.55 : curExpr === "curious" ? 0.25 : 0.18;
+      if (curState === "SPEAKING") {
+        targetSmile = Math.max(0.2, targetSmile * (1.0 - smoothMouth * 0.45));
+      } else if (curState === "PROCESSING") {
+        targetSmile = 0.10;
+      } else if (curState === "LISTENING") {
+        targetSmile = 0.42;
+      }
+
+      let targetBrowR = smoothMouth * 0.55 + Math.sin(t * 0.9) * 0.08;
+      let targetBrowL = smoothMouth * 0.55 + Math.sin(t * 0.9) * 0.08;
+      if (curState === "LISTENING") {
+        targetBrowR += 0.28;
+        targetBrowL += 0.28;
+      } else if (curState === "PROCESSING" || curExpr === "thinking") {
+        targetBrowR += 0.45;
+        targetBrowL -= 0.08;
+      } else if (curExpr === "curious") {
+        targetBrowR += 0.38;
+        targetBrowL += 0.22;
+      }
+
+      smoothSmile += (targetSmile - smoothSmile) * 0.07;
+      smoothBrowR += (targetBrowR - smoothBrowR) * 0.09;
+      smoothBrowL += (targetBrowL - smoothBrowL) * 0.09;
+
+      if (
+        photoMesh &&
+        basePos &&
+        mouthLowerWeights &&
+        mouthUpperWeights &&
+        mouthCornerWeights &&
+        mouthCornerSide &&
+        browRightWeights &&
+        browLeftWeights &&
+        eyeWeights
+      ) {
         const pos = photoMesh.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pos.array as Float32Array;
-        const jawDrop = smoothMouth * faceHeightWorld * 0.048;
-        const upperLift = smoothMouth * faceHeightWorld * 0.011;
-        const lidDrop = blinkVal * faceHeightWorld * 0.018;
+        const jawDrop = smoothMouth * faceHeightWorld * 0.052;
+        const upperLift = smoothMouth * faceHeightWorld * 0.012;
+        const cornerLift = smoothSmile * faceHeightWorld * 0.014;
+        const browAmp = faceHeightWorld * 0.018;
+        const lidDrop = blinkVal * faceHeightWorld * 0.022;
 
         for (let i = 0; i < pos.count; i++) {
           const i3 = i * 3;
           const mwLow = mouthLowerWeights[i];
           const mwUp = mouthUpperWeights[i];
+          const cw = mouthCornerWeights[i];
+          const cSide = mouthCornerSide[i];
+          const brw = browRightWeights[i];
+          const blw = browLeftWeights[i];
           const ew = eyeWeights[i];
 
-          arr[i3] = basePos[i3];
-          arr[i3 + 1] = basePos[i3 + 1] - mwLow * jawDrop + mwUp * upperLift - ew * lidDrop;
+          arr[i3] = basePos[i3] + cw * cSide * cornerLift * 0.35;
+          arr[i3 + 1] =
+            basePos[i3 + 1] -
+            mwLow * jawDrop +
+            mwUp * upperLift +
+            cw * cornerLift +
+            brw * smoothBrowR * browAmp +
+            blw * smoothBrowL * browAmp -
+            ew * lidDrop;
           arr[i3 + 2] = basePos[i3 + 2] - mwLow * jawDrop * 0.42;
         }
         pos.needsUpdate = true;
       }
 
-      // Gentle lifelike video-call head motion & posture
-      const swayScale = curState === "SPEAKING" ? 1.45 : curState === "LISTENING" ? 0.8 : 1.0;
-      const idleYaw = Math.sin(t * 0.7) * 0.025 * swayScale;
-      const idlePitch = Math.cos(t * 0.5) * 0.016 * swayScale + (curState === "LISTENING" ? 0.02 : 0);
+      // Expressive video-call posture: subtle nod while listening, curious tilt while thinking, dynamic emphasis when speaking
+      const nodPhase = curState === "LISTENING" ? Math.max(0, Math.sin(t * 2.1)) * 0.024 : 0;
+      const thinkRoll = curState === "PROCESSING" ? 0.042 : Math.sin(t * 0.55) * 0.014;
+      const speakSway = curState === "SPEAKING" ? 1.55 : 0.9;
+      const idleYaw = Math.sin(t * 0.72) * 0.028 * speakSway;
+      const idlePitch =
+        Math.cos(t * 0.54) * 0.016 * speakSway +
+        nodPhase +
+        (curState === "SPEAKING" ? smoothMouth * 0.018 : 0);
 
       rootGroup.rotation.y += (orbitRef.current.targetYaw + idleYaw - rootGroup.rotation.y) * 0.08;
       rootGroup.rotation.x += (orbitRef.current.targetPitch + idlePitch - rootGroup.rotation.x) * 0.08;
+      rootGroup.rotation.z += (thinkRoll - rootGroup.rotation.z) * 0.07;
 
       renderer.render(scene, camera);
     };
@@ -470,7 +586,7 @@ export function Avatar3DViewer({
         <span>{avatarName}</span>
       </div>
 
-      {/* Subtle hover-only 3D angle & Blender export controls (keeps portrait crisp & unobstructed) */}
+      {/* Subtle hover-only 3D angle & Blender export controls */}
       <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-20 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
         <button
           type="button"

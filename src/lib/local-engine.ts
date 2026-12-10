@@ -306,3 +306,73 @@ export async function renderLocalLipSync(params: {
     latencyMs: data.latency_ms,
   };
 }
+
+export interface YoloDetectedObject {
+  label: string;
+  confidence: number;
+  boxNorm: [number, number, number, number];
+  isPerson: boolean;
+  isBackgroundFurniture?: boolean;
+  heldScore?: number;
+}
+
+export async function detectLocalObjects(params: {
+  imageBase64: string;
+  confThreshold?: number;
+}): Promise<{
+  ok: boolean;
+  model?: string;
+  objects: YoloDetectedObject[];
+  heldObjects: YoloDetectedObject[];
+  latencyMs?: number;
+  error?: string;
+}> {
+  const ready = await ensureLocalVoiceEngine();
+  if (!ready.ok) {
+    return { ok: false, objects: [], heldObjects: [], error: ready.error };
+  }
+
+  try {
+    const res = await fetch(`${LOCAL_VOICE_URL}/vision/detect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        image_base64: params.imageBase64,
+        conf_threshold: params.confThreshold ?? 0.28,
+        iou_threshold: 0.45,
+      }),
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      model?: string;
+      objects?: YoloDetectedObject[];
+      heldObjects?: YoloDetectedObject[];
+      latency_ms?: number;
+      detail?: string;
+    };
+    if (!res.ok) {
+      return {
+        ok: false,
+        objects: [],
+        heldObjects: [],
+        error: data.detail || `YOLOv8 HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      model: data.model || "yolov8s.onnx",
+      objects: data.objects || [],
+      heldObjects: data.heldObjects || [],
+      latencyMs: data.latency_ms,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      objects: [],
+      heldObjects: [],
+      error: err instanceof Error ? err.message : "YOLOv8 detection failed",
+    };
+  }
+}

@@ -136,6 +136,7 @@ export async function PATCH(req: NextRequest) {
       name?: string;
       voiceId?: string;
       voiceLabel?: string;
+      photoFileName?: string;
       personalityPrompt?: string;
       speakingSpeed?: number;
       approved?: boolean;
@@ -147,10 +148,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Avatar not found" }, { status: 404 });
     }
 
+    let nextPhotoFileName = existing.photoFileName;
+    if (body.photoFileName) {
+      const candidate = path.basename(body.photoFileName.trim());
+      if (fs.existsSync(path.join(getUploadsDir(), candidate))) {
+        nextPhotoFileName = candidate;
+      }
+    }
+
     let nextLandmarks = existing.landmarks;
     let nextFaceDetected = existing.faceDetected;
-    if (body.refreshLandmarks) {
-      const photoPath = path.join(getUploadsDir(), path.basename(existing.photoFileName));
+    if (body.refreshLandmarks || nextPhotoFileName !== existing.photoFileName) {
+      const photoPath = path.join(getUploadsDir(), path.basename(nextPhotoFileName));
       if (fs.existsSync(photoPath)) {
         const prep = await prepareLocalAvatar({ photoPath });
         if (prep.ok) {
@@ -163,6 +172,7 @@ export async function PATCH(req: NextRequest) {
     const updated = saveAvatar({
       ...existing,
       name: body.name?.trim() || existing.name,
+      photoFileName: nextPhotoFileName,
       voiceId: body.voiceId?.trim() || existing.voiceId,
       voiceLabel: body.voiceLabel?.trim() || existing.voiceLabel,
       personalityPrompt: body.personalityPrompt?.trim() || existing.personalityPrompt,
