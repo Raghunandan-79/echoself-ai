@@ -20,7 +20,6 @@ import {
   Play,
   Plus,
   Send,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -68,8 +67,6 @@ interface AvatarTabProps {
 
 export default function AvatarTab({
   localClones,
-  dgxClones,
-  dgxPresets,
 }: AvatarTabProps) {
   const [avatars, setAvatars] = useState<AvatarProfile[]>([]);
   const [activeAvatarId, setActiveAvatarId] = useState<string>("");
@@ -210,6 +207,8 @@ export default function AvatarTab({
   useEffect(() => {
     void loadAvatars();
     void loadMemories();
+    // Pre-warm local Whisper STT sidecar in background so first voice turn has zero cold-start lag
+    void fetch("/api/local-voice/clones", { cache: "no-store" }).catch(() => undefined);
   }, [loadAvatars, loadMemories]);
 
   useEffect(() => {
@@ -221,7 +220,7 @@ export default function AvatarTab({
   useEffect(() => {
     if (!newVoiceId) {
       if (localClones.length > 0) setNewVoiceId(localClones[0].voice_id);
-      else setNewVoiceId("hf_beta");
+      else setNewVoiceId("local_win_zira");
     }
   }, [localClones, newVoiceId]);
 
@@ -356,12 +355,14 @@ export default function AvatarTab({
       fd.set("name", newName.trim());
       fd.set("photo", newPhoto);
       for (const ex of newExtras) fd.append("extra_photos", ex);
-      fd.set("voiceId", newVoiceId || "hf_beta");
+      fd.set("voiceId", newVoiceId || "local_win_zira");
       const vLabel =
         localClones.find((c) => c.voice_id === newVoiceId)?.name ||
-        dgxClones.find((c) => c.voice_id === newVoiceId)?.name ||
-        dgxPresets.find((p) => p.id === newVoiceId)?.label ||
-        newVoiceId;
+        (newVoiceId === "local_win_david"
+          ? "David — Fast Laptop Male"
+          : newVoiceId === "local_win_zira"
+            ? "Zira — Fast Laptop Female"
+            : newVoiceId);
       fd.set("voiceLabel", vLabel);
       fd.set("personalityPrompt", newPersonality.trim());
       fd.set("speakingSpeed", String(newSpeed));
@@ -404,7 +405,7 @@ export default function AvatarTab({
   const captureVisionFrameDataUrl = (): string => {
     const v = visionVideoRef.current;
     if (!visionStreamRef.current || !v || v.videoWidth === 0) return "";
-    const maxW = 640;
+    const maxW = 448;
     const scale = Math.min(1, maxW / v.videoWidth);
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(64, Math.round(v.videoWidth * scale));
@@ -412,7 +413,7 @@ export default function AvatarTab({
     const ctx = canvas.getContext("2d");
     if (!ctx) return "";
     ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", 0.84);
+    return canvas.toDataURL("image/jpeg", 0.72);
   };
 
   const stopVisionCall = useCallback(() => {
@@ -573,12 +574,13 @@ export default function AvatarTab({
             if (!visionCallActiveRef.current) return;
             if (json.ok && !json.emptySpeech && json.assistantMessage?.audioUrl) {
               lastActivityAt = performance.now();
-              await loadConversations(activeAvatar.id);
+              // Play synthesized voice IMMEDIATELY for lowest perceived latency
               playVideoUrl(
                 "",
-                `Connected — Speaking (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s)...`,
+                `Connected — Speaking (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s TTS)...`,
                 json.assistantMessage.audioUrl,
               );
+              void loadConversations(activeAvatar.id);
             } else {
               setAvatarState("IDLE");
               setStatusNote("Connected — Seeing and listening to you...");
@@ -591,11 +593,11 @@ export default function AvatarTab({
           } finally {
             visionCallBusyRef.current = false;
             lastActivityAt = performance.now();
-            setTimeout(launchRecorder, 180);
+            setTimeout(launchRecorder, 140);
           }
         };
 
-        rec.start(250);
+        rec.start(150);
         vadRecRef.current = rec;
       };
 
@@ -645,11 +647,11 @@ export default function AvatarTab({
           speechFrames = Math.max(0, speechFrames - 1);
         }
 
-        // End speech turn after 850ms pause or 9.5s max turn
+        // End speech turn after 550ms pause or 9s max turn for fast live responsiveness
         if (
           heardSpeech &&
           vadRecRef.current?.state === "recording" &&
-          (now - lastSpeechAt > 850 || now - recStartAt > 9500)
+          (now - lastSpeechAt > 550 || now - recStartAt > 9000)
         ) {
           discardOnStop = false;
           vadRecRef.current.stop();
@@ -688,8 +690,8 @@ export default function AvatarTab({
               });
               const json = (await res.json()) as { ok?: boolean; assistantMessage?: AvatarMessage };
               if (visionCallActiveRef.current && json.ok && json.assistantMessage?.audioUrl) {
-                await loadConversations(activeAvatar.id);
                 playVideoUrl("", "Connected — Commenting on camera...", json.assistantMessage.audioUrl);
+                void loadConversations(activeAvatar.id);
               } else if (visionCallActiveRef.current) {
                 setAvatarState("IDLE");
               }
@@ -1406,40 +1408,26 @@ export default function AvatarTab({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const canvas = document.createElement("canvas");
-                      canvas.width = 320;
-                      canvas.height = 320;
-                      const ctx = canvas.getContext("2d");
-                      if (!ctx) return;
-                      const grad = ctx.createRadialGradient(160, 140, 20, 160, 160, 160);
-                      grad.addColorStop(0, "#10b981");
-                      grad.addColorStop(1, "#09090b");
-                      ctx.fillStyle = grad;
-                      ctx.fillRect(0, 0, 320, 320);
-                      ctx.fillStyle = "#ecfdf5";
-                      ctx.beginPath();
-                      ctx.arc(160, 128, 44, 0, Math.PI * 2);
-                      ctx.fill();
-                      ctx.beginPath();
-                      ctx.ellipse(160, 245, 76, 56, 0, Math.PI, Math.PI * 2);
-                      ctx.fill();
-                      canvas.toBlob((blob) => {
-                        if (!blob) return;
-                        handlePhotoSelect(
-                          new File([blob], "animated_companion.png", { type: "image/png" }),
-                        );
-                        setGenSample(false);
-                        if (!newName.trim()) setNewName("EchoSelf Companion");
-                      }, "image/png");
+                    onClick={async () => {
+                      try {
+                        const resp = await fetch("/api/uploads/av_companion_01_front.jpg");
+                        if (resp.ok) {
+                          const blob = await resp.blob();
+                          handlePhotoSelect(
+                            new File([blob], "studio_companion.jpg", { type: "image/jpeg" }),
+                          );
+                          setGenSample(false);
+                          if (!newName.trim()) setNewName("Aria Companion");
+                        }
+                      } catch {}
                     }}
                     className="mt-2.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/20"
                   >
-                    Or use Animated 3D Character (No Photo Needed)
+                    Use Studio Companion Portrait (Default)
                   </button>
 
                   <p className="mt-2 text-[11px] text-slate-400">
-                    Capture live, upload a portrait, or start directly with an Animated 3D character.
+                    Capture live camera, upload your own photo, or use the Studio Companion portrait.
                   </p>
 
                   <label className="mt-3 cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
@@ -1470,14 +1458,20 @@ export default function AvatarTab({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">Voice</label>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      Laptop Voice (Private / Offline)
+                    </label>
                     <select
                       value={newVoiceId}
                       onChange={(e) => setNewVoiceId(e.target.value)}
                       className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2 text-xs text-white"
                     >
+                      <optgroup label="Fast Built-in Laptop Voices (~0.8s)">
+                        <option value="local_win_zira">Zira — Fast Laptop Female</option>
+                        <option value="local_win_david">David — Fast Laptop Male</option>
+                      </optgroup>
                       {localClones.length > 0 && (
-                        <optgroup label="My Private Laptop Voices (Offline)">
+                        <optgroup label="My Cloned Laptop Voices (Offline)">
                           {localClones.map((c) => (
                             <option key={c.voice_id} value={c.voice_id}>
                               {c.name} (Private)
@@ -1485,30 +1479,6 @@ export default function AvatarTab({
                           ))}
                         </optgroup>
                       )}
-                      {dgxClones.length > 0 && (
-                        <optgroup label="Cloned Cloud Voices">
-                          {dgxClones.map((c) => (
-                            <option key={c.voice_id} value={c.voice_id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup label="Studio Voices">
-                        {(dgxPresets.length > 0
-                          ? dgxPresets
-                          : [
-                              { id: "hf_beta", label: "Beta — Indian English", backend: "kokoro" as const },
-                              { id: "hm_omega", label: "Omega — Indian English Male", backend: "kokoro" as const },
-                              { id: "af_heart", label: "Heart — American English", backend: "kokoro" as const },
-                              { id: "hi_divya", label: "Divya — Hindi", backend: "indic" as const },
-                            ]
-                        ).map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label || p.name || p.id}
-                          </option>
-                        ))}
-                      </optgroup>
                     </select>
                   </div>
                 </div>
@@ -1595,10 +1565,40 @@ export default function AvatarTab({
                     {avatarState}
                   </span>
                   <span className="text-xs font-medium text-white">{activeAvatar.name}</span>
-                  <span className="hidden items-center gap-1 text-[11px] text-slate-400 sm:flex">
-                    <ShieldCheck className="h-3 w-3 text-emerald-400" />
-                    {activeAvatar.voiceLabel || activeAvatar.voiceId}
-                  </span>
+                  <select
+                    value={activeAvatar.voiceId}
+                    onChange={async (e) => {
+                      const nextId = e.target.value;
+                      const nextLabel =
+                        e.target.options[e.target.selectedIndex]?.text || nextId;
+                      await fetch("/api/avatar", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          id: activeAvatar.id,
+                          voiceId: nextId,
+                          voiceLabel: nextLabel,
+                        }),
+                      });
+                      await loadAvatars();
+                    }}
+                    title="Switch Voice (Only local voices on your laptop)"
+                    className="hidden max-w-[185px] truncate rounded-full border border-white/[0.1] bg-black/50 px-2.5 py-0.5 text-[11px] text-emerald-300 sm:block"
+                  >
+                    <optgroup label="Fast Laptop Voices (~0.8s)">
+                      <option value="local_win_zira">Zira — Fast Laptop Female</option>
+                      <option value="local_win_david">David — Fast Laptop Male</option>
+                    </optgroup>
+                    {localClones.length > 0 && (
+                      <optgroup label="My Cloned Laptop Voices">
+                        {localClones.map((c) => (
+                          <option key={c.voice_id} value={c.voice_id}>
+                            {c.name} (Private)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1672,7 +1672,7 @@ export default function AvatarTab({
                           : "text-slate-300 hover:text-white"
                       }`}
                     >
-                      <Box className="h-3 w-3" /> 3D Twin
+                      <Box className="h-3 w-3" /> Live Portrait
                     </button>
                   </div>
                   {avatarState === "SPEAKING" && (
@@ -1751,7 +1751,7 @@ export default function AvatarTab({
                         audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
                         liveMediaStream={liveCallStream}
                         muted={muted}
-                        defaultStyle="animated"
+                        defaultStyle="photo3d"
                         onSpeakingChange={(speaking) => {
                           if (liveCallStream) return;
                           if (speaking) {
@@ -1832,7 +1832,7 @@ export default function AvatarTab({
                       audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
                       liveMediaStream={liveCallStream}
                       muted={muted}
-                      defaultStyle="animated"
+                      defaultStyle="photo3d"
                       onSpeakingChange={(speaking) => {
                         if (liveCallStream) return;
                         if (speaking) {
@@ -1936,6 +1936,17 @@ export default function AvatarTab({
                 <div className="glass-pill flex flex-wrap rounded-full border border-white/[0.08] p-1 text-xs">
                   <button
                     type="button"
+                    onClick={() => setInteractionMode("text_chat")}
+                    className={`rounded-full px-3 py-1 font-medium transition ${
+                      interactionMode === "text_chat"
+                        ? "bg-white text-slate-950"
+                        : "text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    Text &amp; Vision Chat
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setInteractionMode("prompt_lipsync")}
                     className={`rounded-full px-3 py-1 font-medium transition ${
                       interactionMode === "prompt_lipsync"
@@ -1944,17 +1955,6 @@ export default function AvatarTab({
                     }`}
                   >
                     Speak Prompt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInteractionMode("text_chat")}
-                    className={`rounded-full px-3 py-1 font-medium transition ${
-                      interactionMode === "text_chat"
-                        ? "bg-white text-slate-950"
-                        : "text-slate-300 hover:text-white"
-                    }`}
-                  >
-                    Text Chat
                   </button>
                   <button
                     type="button"
@@ -1967,51 +1967,34 @@ export default function AvatarTab({
                   >
                     Live Mic
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInteractionMode("live_call");
-                      applyCallPreset(callPreset);
-                    }}
-                    className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition ${
-                      interactionMode === "live_call"
-                        ? "bg-emerald-400 text-slate-950"
-                        : "text-emerald-300 hover:text-white"
-                    }`}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                    Live Call (Agent)
-                  </button>
                 </div>
 
-                {interactionMode !== "live_call" && (
-                  <div className="flex flex-wrap items-center gap-3">
-                    {interactionMode === "prompt_lipsync" && (
-                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={speakVerbatim}
-                          onChange={(e) => setSpeakVerbatim(e.target.checked)}
-                        />
-                        Speak exact prompt words
-                      </label>
-                    )}
+                <div className="flex flex-wrap items-center gap-3">
+                  {interactionMode === "prompt_lipsync" && (
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={speakVerbatim}
+                        onChange={(e) => setSpeakVerbatim(e.target.checked)}
+                      />
+                      Speak exact prompt words
+                    </label>
+                  )}
 
-                    {stageView === "video" && (
-                      <label
-                        className="flex items-center gap-1.5 text-[11px] text-slate-300"
-                        title="Runs GFPGANv1.4 neural face restoration on each frame (higher sharpness, ~1.9s/frame on CPU)"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={hqEnhance}
-                          onChange={(e) => setHqEnhance(e.target.checked)}
-                        />
-                        HD Face Restore
-                      </label>
-                    )}
-                  </div>
-                )}
+                  {stageView === "video" && (
+                    <label
+                      className="flex items-center gap-1.5 text-[11px] text-slate-300"
+                      title="Runs GFPGANv1.4 neural face restoration on each frame (higher sharpness, ~1.9s/frame on CPU)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={hqEnhance}
+                        onChange={(e) => setHqEnhance(e.target.checked)}
+                      />
+                      HD Face Restore
+                    </label>
+                  )}
+                </div>
 
                 {interactionMode === "voice_chat" && (
                   <select
@@ -2019,182 +2002,14 @@ export default function AvatarTab({
                     onChange={(e) => setSttLanguage(e.target.value)}
                     className="rounded-full border border-white/[0.1] bg-black/40 px-2.5 py-1 text-[11px] text-white"
                   >
-                    <option value="en">Mic: English</option>
+                    <option value="en">Mic: English (Local Whisper)</option>
                     <option value="hi">Mic: Hindi</option>
                     <option value="doi">Mic: Dogri</option>
                   </select>
                 )}
               </div>
 
-              {interactionMode === "live_call" ? (
-                <div className="space-y-3">
-                  {/* Presets: Companion first, optional interview last */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        ["companion", "Conversational Assistant"],
-                        ["twin", "My Digital Twin"],
-                        ["hindi", "Hindi Assistant"],
-                        ["dogri", "Dogri Assistant"],
-                        ["interview", "Mock Interview (Optional)"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => applyCallPreset(key)}
-                        className={`rounded-full border px-3 py-1 text-[11px] font-medium transition ${
-                          callPreset === key
-                            ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-200"
-                            : "border-white/[0.08] bg-black/30 text-slate-400 hover:text-white"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
-                        Call Voice (DGX Real-Time)
-                      </label>
-                      <select
-                        value={callVoice}
-                        onChange={(e) => setCallVoice(e.target.value)}
-                        className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
-                      >
-                        {dgxClones.length > 0 && (
-                          <optgroup label="Cloned DGX Voices (vc_)">
-                            {dgxClones.map((c) => (
-                              <option key={c.voice_id} value={c.voice_id}>
-                                {c.name} ({c.voice_id.slice(0, 8)})
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        <optgroup label="Indian English (Kokoro Real-Time)">
-                          <option value="hf_beta">Beta — Indian Female (Recommended)</option>
-                          <option value="hf_alpha">Alpha — Indian Female</option>
-                          <option value="hm_omega">Omega — Indian Male</option>
-                          <option value="hm_psi">Psi — Indian Male</option>
-                        </optgroup>
-                        <optgroup label="Regional Languages (Indic TTS)">
-                          <option value="hi_divya">Divya — Hindi</option>
-                          <option value="hi_rohit">Rohit — Hindi Male</option>
-                          <option value="doi_karan">Karan — Dogri Male</option>
-                        </optgroup>
-                        <optgroup label="US / UK English (Kokoro)">
-                          <option value="af_heart">Heart — US Female</option>
-                          <option value="am_michael">Michael — US Male</option>
-                          <option value="bf_emma">Emma — UK Female</option>
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
-                        Conversation Model
-                      </label>
-                      <select
-                        value={callModel}
-                        onChange={(e) => setCallModel(e.target.value as "llama3.1:8b" | "phi4-mini:3.8b")}
-                        className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
-                      >
-                        <option value="llama3.1:8b">Llama 3.1 8B (Balanced)</option>
-                        <option value="phi4-mini:3.8b">Phi-4 Mini 3.8B (Fastest)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
-                        Max Length &amp; Scoring
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={callDurationSecs}
-                          onChange={(e) => setCallDurationSecs(Number(e.target.value))}
-                          className="flex-1 rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
-                        >
-                          <option value={120}>2 min</option>
-                          <option value={180}>3 min</option>
-                          <option value={300}>5 min</option>
-                        </select>
-                        <label className="flex items-center gap-1 text-[11px] text-slate-300">
-                          <input
-                            type="checkbox"
-                            checked={callScoring}
-                            onChange={(e) => setCallScoring(e.target.checked)}
-                          />
-                          Score
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-[10px] font-medium text-slate-400">
-                      Opening Line
-                    </label>
-                    <input
-                      value={callFirstLine}
-                      onChange={(e) => setCallFirstLine(e.target.value)}
-                      className="w-full rounded-xl border border-white/[0.08] bg-black/35 px-3 py-1.5 text-xs text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-[10px] font-medium text-slate-400">
-                      Agent Instructions / Prompt
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={callPrompt}
-                      onChange={(e) => setCallPrompt(e.target.value)}
-                      className="w-full resize-none rounded-xl border border-white/[0.08] bg-black/35 px-3 py-1.5 text-xs text-white"
-                    />
-                  </div>
-
-                  {rtcError && <p className="text-xs text-rose-400">{rtcError}</p>}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    {callActive ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={toggleCallMicMute}
-                          className="flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.06] px-4 py-2 text-xs font-medium text-white hover:bg-white/[0.12]"
-                        >
-                          {micMuted ? <MicOff className="h-3.5 w-3.5 text-rose-300" /> : <Mic className="h-3.5 w-3.5 text-emerald-400" />}
-                          {micMuted ? "Unmute Mic" : "Mute Mic"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={endLiveAvatarCall}
-                          className="flex items-center gap-1.5 rounded-full bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-500"
-                        >
-                          <PhoneOff className="h-3.5 w-3.5" /> End Call &amp; Get Score
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={rtcLoading}
-                        onClick={startLiveAvatarCall}
-                        className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-2.5 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.25)] hover:brightness-110 disabled:opacity-50"
-                      >
-                        <PhoneCall className="h-3.5 w-3.5" />
-                        {rtcLoading ? "Connecting Live 3D WebRTC Call..." : "Start Live 3D Avatar Call"}
-                      </button>
-                    )}
-
-                    <span className="text-[11px] text-slate-400">
-                      Connects WebRTC audio straight to your 3D avatar (0–100 rubric + transcript after call).
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
+              <div className="space-y-2.5">
                   {visionCamOn && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[10px] font-medium text-emerald-300">
@@ -2273,7 +2088,6 @@ export default function AvatarTab({
                     </button>
                   </form>
                 </div>
-              )}
             </GlassCard>
           </div>
 
@@ -2416,125 +2230,6 @@ export default function AvatarTab({
               )}
             </GlassCard>
 
-            {/* Live Call Transcript, Rubric Score & Share Link (DGX Voice Agent) */}
-            <GlassCard className="p-4">
-              <button
-                type="button"
-                onClick={() => setShowWebRtcPanel((s) => !s)}
-                className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-300"
-              >
-                <span className="flex items-center gap-2">
-                  <Award className="h-3.5 w-3.5 text-emerald-400" />
-                  Live Call Scorecard, Transcript &amp; Share QR
-                </span>
-                {showWebRtcPanel ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
-
-              {showWebRtcPanel && (
-                <div className="mt-3 space-y-3 border-t border-white/[0.06] pt-3">
-                  {!rtcSession ? (
-                    <div className="space-y-2">
-                      <p className="text-[11px] text-slate-400">
-                        Switch to <strong>Live Call (Agent)</strong> below your avatar to start a
-                        real-time 3D WebRTC conversation or scored Mock Interview.
-                      </p>
-                      <button
-                        type="button"
-                        disabled={rtcLoading}
-                        onClick={startLiveAvatarCall}
-                        className="rounded-full bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
-                      >
-                        {rtcLoading ? "Connecting..." : "Quick Start Live 3D Call"}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-400">
-                          Status:{" "}
-                          <strong className="uppercase text-emerald-300">
-                            {callActive ? "in_progress" : rtcSession.status || "waiting"}
-                          </strong>
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={pollingResult}
-                            onClick={() => void pollCallResult(rtcSession.session_id)}
-                            className="rounded-full border border-white/[0.12] px-2.5 py-0.5 text-[10px] text-slate-300 hover:text-white disabled:opacity-50"
-                          >
-                            {pollingResult ? "Fetching Score..." : "Refresh Score / Transcript"}
-                          </button>
-                          <a
-                            href={rtcSession.join_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-emerald-300 hover:underline"
-                          >
-                            Open Hosted Screen
-                          </a>
-                        </div>
-                      </div>
-
-                      {rtcSession.result?.score_100 !== undefined &&
-                        rtcSession.result?.score_100 !== null && (
-                          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs font-semibold text-white">
-                                Communication Score
-                              </span>
-                              <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-xs font-bold text-slate-950">
-                                {rtcSession.result.score_100.toFixed(0)} / 100
-                              </span>
-                            </div>
-                            {rtcSession.result.breakdown && (
-                              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                                {Object.entries(rtcSession.result.breakdown).map(([k, val]) => (
-                                  <div
-                                    key={k}
-                                    className="flex items-center justify-between rounded-lg bg-black/30 px-2 py-1"
-                                  >
-                                    <span className="capitalize text-slate-400">{k}</span>
-                                    <span className="font-semibold text-white">{val ?? "-"}/10</span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                            {rtcSession.result.rationale && (
-                              <p className="text-[11px] leading-relaxed text-slate-200">
-                                {rtcSession.result.rationale}
-                              </p>
-                            )}
-                          </div>
-                        )}
-
-                      {rtcSession.result?.transcript && (
-                        <div className="max-h-36 overflow-y-auto rounded-xl border border-white/[0.08] bg-black/35 p-2.5 text-[11px] whitespace-pre-wrap text-slate-200">
-                          {rtcSession.result.transcript}
-                        </div>
-                      )}
-
-                      {rtcSession.qrDataUri && !callActive && (
-                        <div className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/25 p-2.5">
-                          <img
-                            src={rtcSession.qrDataUri}
-                            alt="Call QR Code"
-                            className="h-16 w-16 rounded-lg bg-white p-1"
-                          />
-                          <div className="text-[11px] text-slate-400">
-                            Scan QR to join this call from your phone (single-use, expires in 15 min).
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </GlassCard>
           </div>
         </div>
       )}

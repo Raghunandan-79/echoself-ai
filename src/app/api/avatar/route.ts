@@ -2,11 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
+import { synthesizeAvatarSpeechAndVideo } from "@/lib/avatar-speech";
 import { deleteAvatar, getAvatar, listAvatars, saveAvatar } from "@/lib/avatar-store";
 import { getUploadsDir } from "@/lib/db";
-import { synthesizeDgxTts } from "@/lib/dgx";
-import { prepareLocalAvatar, renderLocalLipSync, synthesizeLocalSpeech } from "@/lib/local-engine";
-import { getLocalClone } from "@/lib/local-voices";
+import { prepareLocalAvatar } from "@/lib/local-engine";
 
 const ALLOWED_IMAGE_EXT = /\.(png|jpg|jpeg|webp)$/i;
 
@@ -84,57 +83,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let sampleVideoUrl: string | undefined;
-    if (generateSample) {
-      const greeting = `Hi, I am ${name}, your personal digital avatar. Ready whenever you are.`;
-      const sampleAudioName = `${avatarId}_sample_audio.${voiceId.startsWith("local_") ? "wav" : "mp3"}`;
-      const sampleAudioPath = path.join(getUploadsDir(), sampleAudioName);
-      let audioReady = false;
-
-      if (voiceId.startsWith("local_")) {
-        const clone = getLocalClone(voiceId);
-        if (clone) {
-          const voiceRef = path.join(getUploadsDir(), path.basename(clone.audioFileName));
-          const embedPath = path.join(process.cwd(), "data", "local_embeds", `${voiceId}.npz`);
-          const synth = await synthesizeLocalSpeech({
-            text: greeting,
-            voiceAudioPath: voiceRef,
-            embedPath,
-            outputPath: sampleAudioPath,
-          });
-          audioReady = synth.ok;
-        }
-      } else {
-        const isIndic = /^(hi_|doi_|ur_|ks_)/.test(voiceId);
-        const tts = await synthesizeDgxTts({
-          input: greeting,
-          voice: voiceId,
-          backend: isIndic ? "indic" : undefined,
-        });
-        if (tts.ok && tts.audioBuffer) {
-          fs.writeFileSync(sampleAudioPath, tts.audioBuffer);
-          audioReady = true;
-        }
-      }
-
-      if (audioReady) {
-        const sampleVideoName = `${avatarId}_sample.mp4`;
-        const sampleVideoPath = path.join(getUploadsDir(), sampleVideoName);
-        const rendered = await renderLocalLipSync({
-          photoPath,
-          audioPath: sampleAudioPath,
-          outputPath: sampleVideoPath,
-          speed: speakingSpeed,
-          hqEnhance,
-        });
-        if (rendered.ok) {
-          sampleVideoUrl = `/api/uploads/${sampleVideoName}`;
-        }
-        if (fs.existsSync(sampleAudioPath)) fs.unlinkSync(sampleAudioPath);
-      }
-    }
-
-    const avatar = saveAvatar({
+    const savedAvatar = saveAvatar({
       id: avatarId,
       name,
       photoFileName,
@@ -145,10 +94,31 @@ export async function POST(req: NextRequest) {
       speakingSpeed,
       faceDetected: prep.faceDetected,
       landmarks: prep.landmarks,
-      sampleVideoUrl,
       approved: true,
       createdAt: new Date().toISOString(),
     });
+
+    let avatar = savedAvatar;
+    if (generateSample) {
+      const greeting = `Hi, I am ${name}, ready whenever you want to talk.`;
+      const media = await synthesizeAvatarSpeechAndVideo({
+        avatar: savedAvatar,
+        text: greeting,
+        speedOverride: speakingSpeed,
+        renderVideo: true,
+        hqEnhance,
+      });
+      if (media.ok && media.videoUrl) {
+        avatar = saveAvatar({
+          ...savedAvatar,
+          sampleVideoUrl: media.videoUrl,
+        });
+      }
+      if (media.audioUrl) {
+        const audioOnDisk = path.join(getUploadsDir(), path.basename(media.audioUrl));
+        if (fs.existsSync(audioOnDisk)) fs.unlinkSync(audioOnDisk);
+      }
+    }
 
     return NextResponse.json({ ok: true, avatar, faceDetected: prep.faceDetected }, { status: 201 });
   } catch (err) {

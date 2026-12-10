@@ -58,14 +58,20 @@ def get_whisper():
         from faster_whisper import WhisperModel
 
         try:
-            _whisper = WhisperModel("base", device="cpu", compute_type="int8", local_files_only=True)
+            _whisper = WhisperModel(
+                "base",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
+                local_files_only=True,
+            )
         except Exception:
-            _whisper = WhisperModel("base", device="cpu", compute_type="int8")
+            _whisper = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=4)
     return _whisper
 
 
-def ensure_wav_24k(audio_path: str) -> tuple[str, bool]:
-    """Convert non-WAV audio (webm/mp3/m4a/ogg) to 24kHz mono WAV via ffmpeg if needed."""
+def ensure_wav_rate(audio_path: str, sample_rate: int = 24000) -> tuple[str, bool]:
+    """Convert non-WAV audio (webm/mp3/m4a/ogg) to target mono WAV via ffmpeg if needed."""
     ext = os.path.splitext(audio_path)[1].lower()
     if ext == ".wav":
         return audio_path, False
@@ -77,7 +83,7 @@ def ensure_wav_24k(audio_path: str) -> tuple[str, bool]:
     fd, tmp_wav = tempfile.mkstemp(suffix=".wav", prefix="local_conv_")
     os.close(fd)
     proc = subprocess.run(
-        [ffmpeg, "-y", "-i", audio_path, "-ac", "1", "-ar", "24000", tmp_wav],
+        [ffmpeg, "-y", "-i", audio_path, "-ac", "1", "-ar", str(sample_rate), tmp_wav],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         timeout=30,
@@ -87,6 +93,10 @@ def ensure_wav_24k(audio_path: str) -> tuple[str, bool]:
             os.remove(tmp_wav)
         raise RuntimeError(f"ffmpeg conversion failed: {proc.stderr.decode(errors='ignore')[:200]}")
     return tmp_wav, True
+
+
+def ensure_wav_24k(audio_path: str) -> tuple[str, bool]:
+    return ensure_wav_rate(audio_path, 24000)
 
 
 def get_audio_duration(path: str) -> float:
@@ -197,8 +207,8 @@ def synthesize_tts(req: TtsRequest):
                         prompt_feat=prompt_feat,
                     )
 
-            # Limit token budget cleanly (~25 speech tokens per second) for snappy CPU turns
-            est_tokens = max(140, min(int(req.max_new_tokens), max(160, len(clean_text) * 4)))
+            # Tight token budget (~25 speech tokens/s) so short conversational turns stay snappy on CPU
+            est_tokens = max(52, min(int(req.max_new_tokens), max(60, int(len(clean_text) * 3.2))))
             wav = cb._generate_waveform(
                 clean_text,
                 cond_emb,
@@ -234,7 +244,7 @@ def transcribe_stt(req: SttRequest):
         raise HTTPException(status_code=404, detail="Audio file not found")
 
     started = time.time()
-    wav_path, is_tmp = ensure_wav_24k(req.audio_path)
+    wav_path, is_tmp = ensure_wav_rate(req.audio_path, 16000)
     try:
         audio_np, sr = sf.read(wav_path, dtype="float32")
         if audio_np.ndim > 1:
@@ -249,7 +259,15 @@ def transcribe_stt(req: SttRequest):
         with _stt_lock:
             model = get_whisper()
             lang = req.language if req.language and req.language != "auto" else None
-            segments, info = model.transcribe(audio_np, language=lang, beam_size=1)
+            segments, info = model.transcribe(
+                audio_np,
+                language=lang,
+                beam_size=1,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 250},
+                without_timestamps=True,
+                condition_on_previous_text=False,
+            )
             text = " ".join(seg.text.strip() for seg in segments).strip()
         return {
             "ok": True,
@@ -825,5 +843,7 @@ def avatar_render(req: AvatarRenderRequest):
 if __name__ == "__main__":
     import uvicorn
 
+    # Pre-warm faster-whisper in background so first live speech turn has zero cold-load latency
+    threading.Thread(target=lambda: get_whisper(), daemon=True).start()
     port = int(os.environ.get("LOCAL_VOICE_PORT", "8787"))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

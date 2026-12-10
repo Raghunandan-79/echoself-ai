@@ -1,11 +1,55 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { getUploadsDir } from "./db";
 import { synthesizeDgxTts } from "./dgx";
 import { renderLocalLipSync, synthesizeLocalSpeech } from "./local-engine";
 import { getLocalClone } from "./local-voices";
 import type { AvatarProfile } from "./types";
+
+const execFileAsync = promisify(execFile);
+
+async function synthesizeWindowsLocalVoice(params: {
+  text: string;
+  voiceId: string;
+  speed: number;
+  outputPath: string;
+}): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+  const started = Date.now();
+  const winVoiceName =
+    params.voiceId === "local_win_david" ? "Microsoft David Desktop" : "Microsoft Zira Desktop";
+  const rate = Math.max(-4, Math.min(5, Math.round((params.speed - 1.0) * 8)));
+  const b64Text = Buffer.from(params.text, "utf8").toString("base64");
+  const safeOut = params.outputPath.replace(/'/g, "''");
+
+  const psScript = [
+    "Add-Type -AssemblyName System.Speech;",
+    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
+    `try { $s.SelectVoice('${winVoiceName}') } catch {};`,
+    `$s.Rate = ${rate};`,
+    `$s.SetOutputToWaveFile('${safeOut}');`,
+    `$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Text}'));`,
+    "$s.Speak($txt);",
+    "$s.Dispose();",
+  ].join(" ");
+
+  try {
+    await execFileAsync(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { timeout: 15000, windowsHide: true },
+    );
+    return { ok: fs.existsSync(params.outputPath), latencyMs: Date.now() - started };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : "Windows local speech synthesis failed",
+    };
+  }
+}
 
 export async function synthesizeAvatarSpeechAndVideo(params: {
   avatar: AvatarProfile;
@@ -28,7 +72,8 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
   }
 
   const uploadsDir = getUploadsDir();
-  const voiceId = params.avatar.voiceId || "hf_beta";
+  const voiceId = params.avatar.voiceId || "local_win_zira";
+  const isWinFastVoice = voiceId === "local_win_zira" || voiceId === "local_win_david";
   const isLocalVoice = voiceId.startsWith("local_");
   const audioExt = isLocalVoice ? "wav" : "mp3";
   const audioFileName = `av_audio_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${audioExt}`;
@@ -36,7 +81,18 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
 
   let ttsLatencyMs = 0;
 
-  if (isLocalVoice) {
+  if (isWinFastVoice) {
+    const synth = await synthesizeWindowsLocalVoice({
+      text: cleanText,
+      voiceId,
+      speed: params.speedOverride ?? params.avatar.speakingSpeed ?? 1.0,
+      outputPath: audioPath,
+    });
+    ttsLatencyMs = synth.latencyMs;
+    if (!synth.ok) {
+      return { ok: false, error: synth.error || "Fast laptop voice synthesis failed.", ttsLatencyMs };
+    }
+  } else if (isLocalVoice) {
     const clone = getLocalClone(voiceId);
     if (!clone) {
       return { ok: false, error: `Private laptop voice "${voiceId}" not found.` };

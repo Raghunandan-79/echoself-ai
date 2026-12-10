@@ -184,9 +184,9 @@ export async function POST(req: NextRequest) {
         ...historyTurns,
         { role: "user", content: userContent },
       ],
-      temperature: hasCameraFrame ? 0.3 : 0.5,
-      maxTokens: hasCameraFrame ? 160 : 240,
-      timeoutMs: hasCameraFrame ? 32000 : 22000,
+      temperature: hasCameraFrame ? 0.25 : 0.45,
+      maxTokens: hasCameraFrame ? 105 : 180,
+      timeoutMs: hasCameraFrame ? 25000 : 18000,
     });
 
     if (!llmRes.ok || !llmRes.content) {
