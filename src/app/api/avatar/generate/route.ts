@@ -11,6 +11,7 @@ export async function POST(req: NextRequest) {
       prompt?: string;
       speakVerbatim?: boolean;
       speed?: number;
+      renderVideo?: boolean;
       hqEnhance?: boolean;
     };
 
@@ -52,7 +53,7 @@ export async function POST(req: NextRequest) {
       avatar,
       text: spokenText,
       speedOverride: body.speed,
-      renderVideo: true,
+      renderVideo: body.renderVideo !== false,
       hqEnhance: body.hqEnhance,
     });
 

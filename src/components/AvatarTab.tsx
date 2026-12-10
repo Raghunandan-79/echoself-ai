@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Award,
   Box,
   Brain,
   Camera,
@@ -10,8 +11,10 @@ import {
   Download,
   Film,
   Mic,
+  MicOff,
   Pause,
   PhoneCall,
+  PhoneOff,
   Play,
   Plus,
   Send,
@@ -36,7 +39,24 @@ import { Avatar3DViewer } from "./Avatar3DViewer";
 import { GlassCard } from "./FlashlightCard";
 
 type AvatarState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
-type InteractionMode = "prompt_lipsync" | "text_chat" | "voice_chat";
+type InteractionMode = "prompt_lipsync" | "text_chat" | "voice_chat" | "live_call";
+type LiveCallPreset = "interview" | "twin" | "hindi" | "dogri";
+
+interface CallSessionResult {
+  session_id: string;
+  call_id?: string;
+  join_url: string;
+  join_token: string;
+  qrDataUri?: string;
+  status?: string;
+  result?: {
+    transcript?: string;
+    score?: number | null;
+    score_100?: number | null;
+    breakdown?: Record<string, number | undefined>;
+    rationale?: string;
+  };
+}
 
 interface AvatarTabProps {
   localClones: LocalVoiceClone[];
@@ -103,16 +123,33 @@ export default function AvatarTab({
   const [memTags, setMemTags] = useState("");
   const [savingMem, setSavingMem] = useState(false);
 
-  // Collapsible side drawers
+  // Collapsible side drawers & Live Conversational / Interview Call state
   const [showMemoriesPanel, setShowMemoriesPanel] = useState(true);
   const [showWebRtcPanel, setShowWebRtcPanel] = useState(false);
   const [rtcLoading, setRtcLoading] = useState(false);
-  const [rtcSession, setRtcSession] = useState<{
-    session_id: string;
-    join_url: string;
-    qrDataUri?: string;
-  } | null>(null);
+  const [rtcSession, setRtcSession] = useState<CallSessionResult | null>(null);
   const [rtcError, setRtcError] = useState("");
+  const [callPreset, setCallPreset] = useState<LiveCallPreset>("interview");
+  const [callVoice, setCallVoice] = useState("hf_beta");
+  const [callModel, setCallModel] = useState<"llama3.1:8b" | "phi4-mini:3.8b">("llama3.1:8b");
+  const [callDurationSecs, setCallDurationSecs] = useState(180);
+  const [callScoring, setCallScoring] = useState(true);
+  const [callPrompt, setCallPrompt] = useState(
+    "You are an intelligent mock-interview coach. Ask 4 short questions one at a time about the user's background, favorite engineering topic, a recent project, and career goals. Acknowledge each reply in one concise sentence. After the fourth answer, give brief encouragement and write [[END_CALL]].",
+  );
+  const [callFirstLine, setCallFirstLine] = useState(
+    "Hello! Ready for your conversational interview session? Tell me briefly about a project you built recently.",
+  );
+  const [callSttHint, setCallSttHint] = useState(
+    "Engineering student interview, final-year project, B.Tech CSE, Next.js, AI digital avatar.",
+  );
+  const [callActive, setCallActive] = useState(false);
+  const [callElapsedSecs, setCallElapsedSecs] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
+  const [liveCallStream, setLiveCallStream] = useState<MediaStream | null>(null);
+  const [pollingResult, setPollingResult] = useState(false);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const callMicStreamRef = useRef<MediaStream | null>(null);
 
   const activeAvatar = avatars.find((a) => a.id === activeAvatarId) || avatars[0];
 
@@ -355,10 +392,13 @@ export default function AvatarTab({
 
     try {
       if (interactionMode === "prompt_lipsync") {
+        const wantVideo = stageView === "video";
         setStatusNote(
-          hqEnhance
-            ? "Synthesizing voice, neural lip sync & HD face restore..."
-            : "Synthesizing voice & rendering Wav2Lip facial motion...",
+          wantVideo
+            ? hqEnhance
+              ? "Synthesizing voice, neural lip sync & HD face restore..."
+              : "Synthesizing voice & rendering Wav2Lip facial motion..."
+            : "Synthesizing voice for real-time 3D lip sync...",
         );
         const res = await fetch("/api/avatar/generate", {
           method: "POST",
@@ -367,6 +407,7 @@ export default function AvatarTab({
             avatarId: activeAvatar.id,
             prompt: promptInput.trim(),
             speakVerbatim,
+            renderVideo: wantVideo,
             hqEnhance,
           }),
         });
@@ -378,24 +419,31 @@ export default function AvatarTab({
           ttsLatencyMs?: number;
           lipSyncLatencyMs?: number;
         };
-        if (!res.ok || !json.ok || !json.videoUrl) {
+        if (!res.ok || !json.ok || (!json.videoUrl && !json.audioUrl)) {
           throw new Error(json.error || "Lip-sync generation failed");
         }
         await loadConversations(activeAvatar.id);
         playVideoUrl(
-          json.videoUrl,
-          `Voice ${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s · Lip-sync ${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s`,
+          json.videoUrl || "",
+          wantVideo
+            ? `Voice ${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s · Lip-sync ${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s`
+            : `Voice ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s) · 3D Live Sync`,
           json.audioUrl,
         );
       } else {
-        setStatusNote("Retrieving memories, thinking & animating portrait...");
+        const wantVideo = stageView === "video";
+        setStatusNote(
+          wantVideo
+            ? "Retrieving memories, thinking & animating portrait..."
+            : "Thinking & synthesizing instant 3D twin speech...",
+        );
         const res = await fetch("/api/avatar/conversation", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             avatarId: activeAvatar.id,
             message: promptInput.trim(),
-            renderVideo: true,
+            renderVideo: wantVideo,
             hqEnhance,
           }),
         });
@@ -413,10 +461,12 @@ export default function AvatarTab({
         setPromptInput("");
         setLastMemoriesUsed((json.memoriesUsed || []).map((m) => m.title));
         await loadConversations(activeAvatar.id);
-        if (json.assistantMessage.videoUrl) {
+        if (json.assistantMessage.videoUrl || json.assistantMessage.audioUrl) {
           playVideoUrl(
-            json.assistantMessage.videoUrl,
-            `Reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`,
+            json.assistantMessage.videoUrl || "",
+            wantVideo
+              ? `Reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`
+              : `3D Twin reply ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s voice)`,
             json.assistantMessage.audioUrl,
           );
         } else {
@@ -460,11 +510,17 @@ export default function AvatarTab({
           return;
         }
         setAvatarState("PROCESSING");
-        setStatusNote("Transcribing speech, checking memories & rendering lip sync...");
+        setStatusNote(
+          stageView === "video"
+            ? "Transcribing speech, checking memories & rendering lip sync..."
+            : "Transcribing speech & generating instant 3D voice reply...",
+        );
         try {
+          const wantVideo = stageView === "video";
           const fd = new FormData();
           fd.set("avatarId", activeAvatar.id);
           fd.set("language", sttLanguage);
+          fd.set("renderVideo", String(wantVideo));
           fd.set("hqEnhance", String(hqEnhance));
           fd.set("audio_file", new File([blob], "user_voice.webm", { type: "audio/webm" }));
 
@@ -474,6 +530,7 @@ export default function AvatarTab({
             error?: string;
             assistantMessage?: AvatarMessage;
             memoriesUsed?: PersonalMemory[];
+            ttsLatencyMs?: number;
             lipSyncLatencyMs?: number;
           };
           if (!res.ok || !json.ok || !json.assistantMessage) {
@@ -481,10 +538,12 @@ export default function AvatarTab({
           }
           setLastMemoriesUsed((json.memoriesUsed || []).map((m) => m.title));
           await loadConversations(activeAvatar.id);
-          if (json.assistantMessage.videoUrl) {
+          if (json.assistantMessage.videoUrl || json.assistantMessage.audioUrl) {
             playVideoUrl(
-              json.assistantMessage.videoUrl,
-              `Voice reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`,
+              json.assistantMessage.videoUrl || "",
+              wantVideo
+                ? `Voice reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`
+                : `3D Twin reply ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s voice)`,
               json.assistantMessage.audioUrl,
             );
           } else {
@@ -534,38 +593,286 @@ export default function AvatarTab({
     await loadMemories();
   };
 
-  // --- Optional Live DGX WebRTC Voice Call ---
-  const startWebRtcSession = async () => {
+  // --- Real-Time Conversational / Interview Agent Call (DGX WebRTC + 3D Avatar) ---
+  useEffect(() => {
+    if (!callActive) {
+      setCallElapsedSecs(0);
+      return;
+    }
+    const id = setInterval(() => setCallElapsedSecs((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [callActive]);
+
+  useEffect(() => {
+    return () => {
+      pcRef.current?.close();
+      callMicStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const applyCallPreset = (preset: LiveCallPreset) => {
+    setCallPreset(preset);
+    const avName = activeAvatar?.name || "EchoSelf Twin";
+    const memBrief = memories
+      .slice(0, 6)
+      .map((m) => `${m.title}: ${m.content}`)
+      .join(" | ");
+
+    if (preset === "interview") {
+      setCallScoring(true);
+      setCallVoice("hf_beta");
+      setCallModel("llama3.1:8b");
+      setCallPrompt(
+        `You are ${avName}'s Mock Interview Coach. Ask 4 structured questions, one at a time: background & career goal, favourite core subject, a technical project they built${memBrief ? ` (known background: ${memBrief})` : ""}, and a closing behavioural question. Acknowledge each answer concisely before asking the next. After the fourth answer, give brief encouragement and write [[END_CALL]].`,
+      );
+      setCallFirstLine(
+        `Hello! I am ${avName}, your AI interview coach. Let's begin—can you briefly introduce yourself and tell me about a key project you built?`,
+      );
+      setCallSttHint("Candidate interview, B.Tech project, software engineering, clarity and confidence.");
+    } else if (preset === "twin") {
+      setCallScoring(false);
+      if (activeAvatar && !activeAvatar.voiceId.startsWith("local_")) {
+        setCallVoice(activeAvatar.voiceId);
+      } else {
+        setCallVoice("hm_omega");
+      }
+      setCallPrompt(
+        `${activeAvatar?.personalityPrompt || "You are a warm digital twin."} Personal memories to reference accurately (never invent memories): ${memBrief || "None saved yet"}. Keep every spoken answer to two short sentences. When the caller says goodbye, thank them and write [[END_CALL]].`,
+      );
+      setCallFirstLine(
+        `Hey! This is ${avName} speaking live. What would you like to talk about today?`,
+      );
+      setCallSttHint(`Personal digital twin chat for ${avName}.`);
+    } else if (preset === "hindi") {
+      setCallScoring(false);
+      setCallVoice("hi_divya");
+      setCallModel("llama3.1:8b");
+      setCallPrompt(
+        `आप ${avName} के संवादात्मक AI सहायक हैं। हर जवाब सरल हिंदी या हिंग्लिश में दो छोटे वाक्यों में दें। ${memBrief ? `यादें: ${memBrief}।` : ""} बातचीत खत्म होने पर धन्यवाद कहें और [[END_CALL]] लिखें।`,
+      );
+      setCallFirstLine(`नमस्ते! मैं ${avName} हूँ। आज मैं आपकी क्या मदद कर सकता हूँ?`);
+      setCallSttHint("");
+    } else if (preset === "dogri") {
+      setCallScoring(false);
+      setCallVoice("doi_karan");
+      setCallModel("llama3.1:8b");
+      setCallPrompt(
+        `तुस ${avName} दे मददगार AI दोस्त ओ जो डोगरी च गल्ल करदे ओ। हर जवाब दो छोटे वाक्यों च देओ। गल्ल मुक्कने पर धन्यवाद आखो ते [[END_CALL]] लिखो।`,
+      );
+      setCallFirstLine(`नमस्ते! मैं ${avName} डोगरी च तुंदे कन्ने गल्ल करने लेई तैयार आं।`);
+      setCallSttHint("");
+    }
+  };
+
+  const pollCallResult = async (sessionId: string) => {
+    setPollingResult(true);
+    try {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 1500 : 3000));
+        const res = await fetch(`/api/voice-agent/sessions?sessionId=${encodeURIComponent(sessionId)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) break;
+        const json = (await res.json()) as { ok?: boolean; data?: CallSessionResult };
+        if (json.ok && json.data) {
+          setRtcSession((prev) => ({ ...(prev || json.data!), ...json.data! }));
+          if (
+            json.data.status === "completed" ||
+            json.data.status === "expired" ||
+            Boolean(json.data.result?.transcript)
+          ) {
+            break;
+          }
+        }
+      }
+    } finally {
+      setPollingResult(false);
+    }
+  };
+
+  const endLiveAvatarCall = useCallback(() => {
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (callMicStreamRef.current) {
+      callMicStreamRef.current.getTracks().forEach((t) => t.stop());
+      callMicStreamRef.current = null;
+    }
+    setLiveCallStream(null);
+    setCallActive(false);
+    setMicMuted(false);
+    setAvatarState("IDLE");
+    setStatusNote("Call ended — fetching transcript & score...");
+    if (rtcSession?.session_id) {
+      void pollCallResult(rtcSession.session_id);
+    }
+  }, [rtcSession?.session_id]);
+
+  const toggleCallMicMute = () => {
+    const stream = callMicStreamRef.current;
+    if (!stream) return;
+    const nextMuted = !micMuted;
+    stream.getAudioTracks().forEach((t) => {
+      t.enabled = !nextMuted;
+    });
+    setMicMuted(nextMuted);
+  };
+
+  const startLiveAvatarCall = async () => {
     if (!activeAvatar) return;
     setRtcLoading(true);
     setRtcError("");
+    setErrorMsg("");
+
+    // Clean any prior call connection
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    if (callMicStreamRef.current) {
+      callMicStreamRef.current.getTracks().forEach((t) => t.stop());
+      callMicStreamRef.current = null;
+    }
+
     try {
-      const memBrief = memories
-        .slice(0, 6)
-        .map((m) => `${m.title}: ${m.content}`)
-        .join(" | ");
+      // Automatically switch center stage to 3D Twin so live call drives real-time jaw/lip animation
+      setStageView("3d");
+      if (!activeAvatar.landmarks) {
+        await fetch("/api/avatar", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: activeAvatar.id, refreshLandmarks: true }),
+        });
+        await loadAvatars();
+      }
+
+      const isHindi = callVoice.startsWith("hi_");
+      const isDogri = callVoice.startsWith("doi_");
+      const sttConfig = isHindi
+        ? ({ backend: "indic_conformer", language: "hi" } as const)
+        : isDogri
+          ? ({ backend: "indic_conformer", language: "doi" } as const)
+          : ({
+              backend: "whisper",
+              hint: callSttHint.trim().slice(0, 290) || undefined,
+            } as const);
+
       const res = await fetch("/api/voice-agent/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          system_prompt: `${activeAvatar.personalityPrompt} Stored memories: ${memBrief || "None yet"}. Keep replies concise (2 sentences). When finished, say thanks and write [[END_CALL]].`,
-          first_message: `Hello! This is ${activeAvatar.name}. How can I help you today?`,
-          voice: activeAvatar.voiceId.startsWith("local_") ? "hf_beta" : activeAvatar.voiceId,
-          display: { agent_name: activeAvatar.name, subtitle: "EchoSelf Live Call" },
+          system_prompt: callPrompt.trim(),
+          first_message: callFirstLine.trim().slice(0, 290) || undefined,
+          voice: callVoice.startsWith("local_") ? "hf_beta" : callVoice,
+          llm_model: callModel,
+          stt: sttConfig,
+          max_duration_secs: callDurationSecs,
+          scoring: callScoring,
+          display: {
+            agent_name: activeAvatar.name,
+            subtitle: callPreset === "interview" ? "Mock Interview Coach" : "EchoSelf 3D Twin Call",
+            show_result: true,
+          },
+          metadata: { avatar_id: activeAvatar.id, preset: callPreset },
           qr: true,
         }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
         error?: string;
-        data?: { session_id: string; join_url: string; qrDataUri?: string };
+        data?: CallSessionResult;
       };
       if (!res.ok || !json.ok || !json.data) {
-        throw new Error(json.error || "Could not start live WebRTC call");
+        throw new Error(json.error || "Could not create live DGX call session (DGX powers off after 18:00 IST)");
       }
-      setRtcSession(json.data);
+      const session = json.data;
+      setRtcSession(session);
+      setShowWebRtcPanel(true);
+
+      // Connect browser directly via Option B WebRTC (using CORS-safe server signaling proxy)
+      const iceRes = await fetch(`/api/voice-agent/webrtc?token=${encodeURIComponent(session.join_token)}`);
+      const iceJson = (await iceRes.json()) as { ok?: boolean; error?: string; iceConfig?: RTCConfiguration };
+      if (!iceRes.ok || !iceJson.ok || !iceJson.iceConfig) {
+        throw new Error(iceJson.error || "Failed to fetch WebRTC ICE servers");
+      }
+
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      callMicStreamRef.current = mic;
+
+      const pc = new RTCPeerConnection(iceJson.iceConfig);
+      pcRef.current = pc;
+      mic.getTracks().forEach((track) => pc.addTrack(track, mic));
+
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          setLiveCallStream(event.streams[0]);
+          setAvatarState("SPEAKING");
+          setStatusNote("Live 3D WebRTC conversation connected");
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "disconnected" || pc.connectionState === "failed" || pc.connectionState === "closed") {
+          setCallActive(false);
+          setLiveCallStream(null);
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      await new Promise<void>((resolve) => {
+        if (pc.iceGatheringState === "complete") {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, 2500);
+        const onState = () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            pc.removeEventListener("icegatheringstatechange", onState);
+            resolve();
+          }
+        };
+        pc.addEventListener("icegatheringstatechange", onState);
+      });
+
+      const offerRes = await fetch("/api/voice-agent/webrtc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: session.join_token,
+          sdp: pc.localDescription?.sdp || offer.sdp,
+          type: "offer",
+          pc_id: null,
+          restart_pc: false,
+        }),
+      });
+      const offerJson = (await offerRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        answer?: RTCSessionDescriptionInit;
+      };
+      if (!offerRes.ok || !offerJson.ok || !offerJson.answer) {
+        throw new Error(offerJson.error || "WebRTC SDP handshake failed");
+      }
+
+      await pc.setRemoteDescription(offerJson.answer);
+      setCallActive(true);
+      setStatusNote(`Live WebRTC call active with ${activeAvatar.name}`);
     } catch (err) {
-      setRtcError(err instanceof Error ? err.message : "WebRTC call failed");
+      if (pcRef.current) {
+        pcRef.current.close();
+        pcRef.current = null;
+      }
+      if (callMicStreamRef.current) {
+        callMicStreamRef.current.getTracks().forEach((t) => t.stop());
+        callMicStreamRef.current = null;
+      }
+      setCallActive(false);
+      setLiveCallStream(null);
+      setRtcError(err instanceof Error ? err.message : "Live WebRTC call failed");
     } finally {
       setRtcLoading(false);
     }
@@ -973,9 +1280,11 @@ export default function AvatarTab({
                     photoUrl={`/api/uploads/${activeAvatar.photoFileName}`}
                     landmarks={activeAvatar.landmarks}
                     state={avatarState}
-                    audioUrl={activeAudioUrl || activeVideoUrl || null}
+                    audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
+                    liveMediaStream={liveCallStream}
                     muted={muted}
                     onSpeakingChange={(speaking) => {
+                      if (liveCallStream) return;
                       if (speaking) {
                         setAvatarState("SPEAKING");
                       } else if (avatarState === "SPEAKING") {
@@ -1009,6 +1318,31 @@ export default function AvatarTab({
                           : "scale-100"
                     }`}
                   />
+                )}
+
+                {callActive && (
+                  <div className="glass-pill absolute top-3 left-3 z-30 flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-950/75 px-3 py-1 text-[11px] font-medium text-emerald-200 backdrop-blur-md">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                    <span>
+                      LIVE CALL · {Math.floor(callElapsedSecs / 60)}:
+                      {String(callElapsedSecs % 60).padStart(2, "0")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={toggleCallMicMute}
+                      className="ml-1 rounded-full bg-white/10 p-1 hover:bg-white/20"
+                      title={micMuted ? "Unmute mic" : "Mute mic"}
+                    >
+                      {micMuted ? <MicOff className="h-3 w-3 text-rose-300" /> : <Mic className="h-3 w-3" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={endLiveAvatarCall}
+                      className="ml-0.5 flex items-center gap-1 rounded-full bg-rose-500/80 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-500"
+                    >
+                      <PhoneOff className="h-2.5 w-2.5" /> End
+                    </button>
+                  </div>
                 )}
 
                 {avatarState === "PROCESSING" && (
@@ -1045,7 +1379,7 @@ export default function AvatarTab({
             {/* Unified Prompt / Conversation Controls */}
             <GlassCard className="p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="glass-pill flex rounded-full border border-white/[0.08] p-1 text-xs">
+                <div className="glass-pill flex flex-wrap rounded-full border border-white/[0.08] p-1 text-xs">
                   <button
                     type="button"
                     onClick={() => setInteractionMode("prompt_lipsync")}
@@ -1079,32 +1413,51 @@ export default function AvatarTab({
                   >
                     Live Mic
                   </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  {interactionMode === "prompt_lipsync" && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={speakVerbatim}
-                        onChange={(e) => setSpeakVerbatim(e.target.checked)}
-                      />
-                      Speak exact prompt words
-                    </label>
-                  )}
-
-                  <label
-                    className="flex items-center gap-1.5 text-[11px] text-slate-300"
-                    title="Runs GFPGANv1.4 neural face restoration on each frame (higher sharpness, ~1.9s/frame on CPU)"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInteractionMode("live_call");
+                      applyCallPreset(callPreset);
+                    }}
+                    className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition ${
+                      interactionMode === "live_call"
+                        ? "bg-emerald-400 text-slate-950"
+                        : "text-emerald-300 hover:text-white"
+                    }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={hqEnhance}
-                      onChange={(e) => setHqEnhance(e.target.checked)}
-                    />
-                    HD Face Restore
-                  </label>
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    Live Call (Agent)
+                  </button>
                 </div>
+
+                {interactionMode !== "live_call" && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    {interactionMode === "prompt_lipsync" && (
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={speakVerbatim}
+                          onChange={(e) => setSpeakVerbatim(e.target.checked)}
+                        />
+                        Speak exact prompt words
+                      </label>
+                    )}
+
+                    {stageView === "video" && (
+                      <label
+                        className="flex items-center gap-1.5 text-[11px] text-slate-300"
+                        title="Runs GFPGANv1.4 neural face restoration on each frame (higher sharpness, ~1.9s/frame on CPU)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={hqEnhance}
+                          onChange={(e) => setHqEnhance(e.target.checked)}
+                        />
+                        HD Face Restore
+                      </label>
+                    )}
+                  </div>
+                )}
 
                 {interactionMode === "voice_chat" && (
                   <select
@@ -1119,58 +1472,226 @@ export default function AvatarTab({
                 )}
               </div>
 
-              <form onSubmit={handleSendText} className="flex items-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={toggleVoiceConversation}
-                  disabled={avatarState === "PROCESSING"}
-                  title="Hold/Click Mic for Live Voice Conversation (Interrupts if speaking)"
-                  className={`flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-semibold transition ${
-                    recording
-                      ? "bg-rose-600 text-white shadow-lg shadow-rose-500/30"
-                      : "border border-white/[0.12] bg-white/[0.06] text-white hover:bg-white/[0.12]"
-                  }`}
-                >
-                  {recording ? (
-                    <>
-                      <ThinkingOrb state="listening" size={20} theme="dark" aria-hidden="true" />
-                      <span>Stop ({recSecs}s)</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="h-4 w-4 text-emerald-400" />
-                      <span className="hidden sm:inline">Speak</span>
-                    </>
-                  )}
-                </button>
+              {interactionMode === "live_call" ? (
+                <div className="space-y-3">
+                  {/* Presets matching MIET DGX Conversational & Interview Agent */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ["interview", "Interview Coach (Scored)"],
+                        ["twin", "My Digital Twin"],
+                        ["hindi", "Hindi Assistant"],
+                        ["dogri", "Dogri Assistant"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => applyCallPreset(key)}
+                        className={`rounded-full border px-3 py-1 text-[11px] font-medium transition ${
+                          callPreset === key
+                            ? "border-emerald-400/50 bg-emerald-400/15 text-emerald-200"
+                            : "border-white/[0.08] bg-black/30 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
 
-                <textarea
-                  rows={2}
-                  value={promptInput}
-                  onChange={(e) => setPromptInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSendText();
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                        Call Voice (DGX Real-Time)
+                      </label>
+                      <select
+                        value={callVoice}
+                        onChange={(e) => setCallVoice(e.target.value)}
+                        className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        {dgxClones.length > 0 && (
+                          <optgroup label="Cloned DGX Voices (vc_)">
+                            {dgxClones.map((c) => (
+                              <option key={c.voice_id} value={c.voice_id}>
+                                {c.name} ({c.voice_id.slice(0, 8)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Indian English (Kokoro Real-Time)">
+                          <option value="hf_beta">Beta — Indian Female (Recommended)</option>
+                          <option value="hf_alpha">Alpha — Indian Female</option>
+                          <option value="hm_omega">Omega — Indian Male</option>
+                          <option value="hm_psi">Psi — Indian Male</option>
+                        </optgroup>
+                        <optgroup label="Regional Languages (Indic TTS)">
+                          <option value="hi_divya">Divya — Hindi</option>
+                          <option value="hi_rohit">Rohit — Hindi Male</option>
+                          <option value="doi_karan">Karan — Dogri Male</option>
+                        </optgroup>
+                        <optgroup label="US / UK English (Kokoro)">
+                          <option value="af_heart">Heart — US Female</option>
+                          <option value="am_michael">Michael — US Male</option>
+                          <option value="bf_emma">Emma — UK Female</option>
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                        Conversation Model
+                      </label>
+                      <select
+                        value={callModel}
+                        onChange={(e) => setCallModel(e.target.value as "llama3.1:8b" | "phi4-mini:3.8b")}
+                        className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="llama3.1:8b">Llama 3.1 8B (Balanced)</option>
+                        <option value="phi4-mini:3.8b">Phi-4 Mini 3.8B (Fastest)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                        Max Length &amp; Scoring
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={callDurationSecs}
+                          onChange={(e) => setCallDurationSecs(Number(e.target.value))}
+                          className="flex-1 rounded-xl border border-white/[0.08] bg-black/40 px-2.5 py-1.5 text-xs text-white"
+                        >
+                          <option value={120}>2 min</option>
+                          <option value={180}>3 min</option>
+                          <option value={300}>5 min</option>
+                        </select>
+                        <label className="flex items-center gap-1 text-[11px] text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={callScoring}
+                            onChange={(e) => setCallScoring(e.target.checked)}
+                          />
+                          Score
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                      Opening Line
+                    </label>
+                    <input
+                      value={callFirstLine}
+                      onChange={(e) => setCallFirstLine(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.08] bg-black/35 px-3 py-1.5 text-xs text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                      Agent Instructions / Prompt
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={callPrompt}
+                      onChange={(e) => setCallPrompt(e.target.value)}
+                      className="w-full resize-none rounded-xl border border-white/[0.08] bg-black/35 px-3 py-1.5 text-xs text-white"
+                    />
+                  </div>
+
+                  {rtcError && <p className="text-xs text-rose-400">{rtcError}</p>}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    {callActive ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={toggleCallMicMute}
+                          className="flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.06] px-4 py-2 text-xs font-medium text-white hover:bg-white/[0.12]"
+                        >
+                          {micMuted ? <MicOff className="h-3.5 w-3.5 text-rose-300" /> : <Mic className="h-3.5 w-3.5 text-emerald-400" />}
+                          {micMuted ? "Unmute Mic" : "Mute Mic"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={endLiveAvatarCall}
+                          className="flex items-center gap-1.5 rounded-full bg-rose-600 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+                        >
+                          <PhoneOff className="h-3.5 w-3.5" /> End Call &amp; Get Score
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={rtcLoading}
+                        onClick={startLiveAvatarCall}
+                        className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-2.5 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.25)] hover:brightness-110 disabled:opacity-50"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" />
+                        {rtcLoading ? "Connecting Live 3D WebRTC Call..." : "Start Live 3D Avatar Call"}
+                      </button>
+                    )}
+
+                    <span className="text-[11px] text-slate-400">
+                      Connects WebRTC audio straight to your 3D avatar (0–100 rubric + transcript after call).
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSendText} className="flex items-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={toggleVoiceConversation}
+                    disabled={avatarState === "PROCESSING"}
+                    title="Hold/Click Mic for Live Voice Conversation (Interrupts if speaking)"
+                    className={`flex h-11 shrink-0 items-center gap-2 rounded-full px-4 text-xs font-semibold transition ${
+                      recording
+                        ? "bg-rose-600 text-white shadow-lg shadow-rose-500/30"
+                        : "border border-white/[0.12] bg-white/[0.06] text-white hover:bg-white/[0.12]"
+                    }`}
+                  >
+                    {recording ? (
+                      <>
+                        <ThinkingOrb state="listening" size={20} theme="dark" aria-hidden="true" />
+                        <span>Stop ({recSecs}s)</span>
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="h-4 w-4 text-emerald-400" />
+                        <span className="hidden sm:inline">Speak</span>
+                      </>
+                    )}
+                  </button>
+
+                  <textarea
+                    rows={2}
+                    value={promptInput}
+                    onChange={(e) => setPromptInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSendText();
+                      }
+                    }}
+                    placeholder={
+                      interactionMode === "prompt_lipsync"
+                        ? "Enter exact words for your avatar to say in lip-sync mode..."
+                        : "Ask your digital twin anything (e.g., What project did I build last month?)"
                     }
-                  }}
-                  placeholder={
-                    interactionMode === "prompt_lipsync"
-                      ? "Enter exact words for your avatar to say in lip-sync mode..."
-                      : "Ask your digital twin anything (e.g., What project did I build last month?)"
-                  }
-                  className="flex-1 resize-none rounded-2xl border border-white/[0.08] bg-black/35 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
-                />
+                    className="flex-1 resize-none rounded-2xl border border-white/[0.08] bg-black/35 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
+                  />
 
-                <button
-                  type="submit"
-                  disabled={avatarState === "PROCESSING" || !promptInput.trim()}
-                  className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.25)] transition hover:brightness-110 disabled:opacity-40"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{interactionMode === "prompt_lipsync" ? "Lip-Sync" : "Send"}</span>
-                </button>
-              </form>
+                  <button
+                    type="submit"
+                    disabled={avatarState === "PROCESSING" || !promptInput.trim()}
+                    className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.25)] transition hover:brightness-110 disabled:opacity-40"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{interactionMode === "prompt_lipsync" ? "Lip-Sync" : "Send"}</span>
+                  </button>
+                </form>
+              )}
             </GlassCard>
           </div>
 
@@ -1216,10 +1737,12 @@ export default function AvatarTab({
                         <span className="font-semibold uppercase tracking-wider">
                           {m.role === "user" ? "You" : activeAvatar.name}
                         </span>
-                        {m.videoUrl && (
+                        {(m.videoUrl || m.audioUrl) && (
                           <button
                             type="button"
-                            onClick={() => playVideoUrl(m.videoUrl!, "Replaying clip", m.audioUrl)}
+                            onClick={() =>
+                              playVideoUrl(m.videoUrl || "", "Replaying clip", m.audioUrl)
+                            }
                             className="flex items-center gap-1 text-emerald-300 hover:underline"
                           >
                             <Play className="h-2.5 w-2.5 fill-current" /> Play Clip
@@ -1311,7 +1834,7 @@ export default function AvatarTab({
               )}
             </GlassCard>
 
-            {/* Optional Live WebRTC Voice Call (DGX Voice Agent) */}
+            {/* Live Call Transcript, Rubric Score & Share Link (DGX Voice Agent) */}
             <GlassCard className="p-4">
               <button
                 type="button"
@@ -1319,8 +1842,8 @@ export default function AvatarTab({
                 className="flex w-full items-center justify-between text-left text-xs font-semibold text-slate-300"
               >
                 <span className="flex items-center gap-2">
-                  <PhoneCall className="h-3.5 w-3.5 text-emerald-400" />
-                  Live Real-Time WebRTC Voice Call (Optional DGX Agent)
+                  <Award className="h-3.5 w-3.5 text-emerald-400" />
+                  Live Call Scorecard, Transcript &amp; Share QR
                 </span>
                 {showWebRtcPanel ? (
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -1331,26 +1854,100 @@ export default function AvatarTab({
 
               {showWebRtcPanel && (
                 <div className="mt-3 space-y-3 border-t border-white/[0.06] pt-3">
-                  <p className="text-[11px] text-slate-400">
-                    Starts a live ~3-minute Pipecat WebRTC call via DGX{" "}
-                    <code>/voice-agent/sessions</code> grounded in your memories.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={rtcLoading}
-                    onClick={startWebRtcSession}
-                    className="rounded-full bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
-                  >
-                    {rtcLoading ? "Connecting WebRTC Session..." : "Start Live Call Session"}
-                  </button>
-                  {rtcError && <p className="text-xs text-rose-400">{rtcError}</p>}
-                  {rtcSession && (
+                  {!rtcSession ? (
                     <div className="space-y-2">
-                      <iframe
-                        src={rtcSession.join_url}
-                        allow="microphone; autoplay"
-                        className="h-72 w-full rounded-xl border border-white/[0.1]"
-                      />
+                      <p className="text-[11px] text-slate-400">
+                        Switch to <strong>Live Call (Agent)</strong> below your avatar to start a
+                        real-time 3D WebRTC conversation or scored Mock Interview.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={rtcLoading}
+                        onClick={startLiveAvatarCall}
+                        className="rounded-full bg-white/10 px-4 py-1.5 text-xs font-medium text-white hover:bg-white/20 disabled:opacity-50"
+                      >
+                        {rtcLoading ? "Connecting..." : "Quick Start Live 3D Call"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-400">
+                          Status:{" "}
+                          <strong className="uppercase text-emerald-300">
+                            {callActive ? "in_progress" : rtcSession.status || "waiting"}
+                          </strong>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={pollingResult}
+                            onClick={() => void pollCallResult(rtcSession.session_id)}
+                            className="rounded-full border border-white/[0.12] px-2.5 py-0.5 text-[10px] text-slate-300 hover:text-white disabled:opacity-50"
+                          >
+                            {pollingResult ? "Fetching Score..." : "Refresh Score / Transcript"}
+                          </button>
+                          <a
+                            href={rtcSession.join_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-emerald-300 hover:underline"
+                          >
+                            Open Hosted Screen
+                          </a>
+                        </div>
+                      </div>
+
+                      {rtcSession.result?.score_100 !== undefined &&
+                        rtcSession.result?.score_100 !== null && (
+                          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-3 space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-semibold text-white">
+                                Communication Score
+                              </span>
+                              <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-xs font-bold text-slate-950">
+                                {rtcSession.result.score_100.toFixed(0)} / 100
+                              </span>
+                            </div>
+                            {rtcSession.result.breakdown && (
+                              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                                {Object.entries(rtcSession.result.breakdown).map(([k, val]) => (
+                                  <div
+                                    key={k}
+                                    className="flex items-center justify-between rounded-lg bg-black/30 px-2 py-1"
+                                  >
+                                    <span className="capitalize text-slate-400">{k}</span>
+                                    <span className="font-semibold text-white">{val ?? "-"}/10</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {rtcSession.result.rationale && (
+                              <p className="text-[11px] leading-relaxed text-slate-200">
+                                {rtcSession.result.rationale}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                      {rtcSession.result?.transcript && (
+                        <div className="max-h-36 overflow-y-auto rounded-xl border border-white/[0.08] bg-black/35 p-2.5 text-[11px] whitespace-pre-wrap text-slate-200">
+                          {rtcSession.result.transcript}
+                        </div>
+                      )}
+
+                      {rtcSession.qrDataUri && !callActive && (
+                        <div className="flex items-center gap-3 rounded-xl border border-white/[0.06] bg-black/25 p-2.5">
+                          <img
+                            src={rtcSession.qrDataUri}
+                            alt="Call QR Code"
+                            className="h-16 w-16 rounded-lg bg-white p-1"
+                          />
+                          <div className="text-[11px] text-slate-400">
+                            Scan QR to join this call from your phone (single-use, expires in 15 min).
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

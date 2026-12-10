@@ -875,12 +875,19 @@ export interface DgxVoiceAgentSession {
     subtitle?: string;
     show_result?: boolean;
   };
+  metadata?: Record<string, unknown>;
   status?: string;
   result?: {
     transcript?: string;
     score?: number | null;
     score_100?: number | null;
-    breakdown?: Record<string, number>;
+    breakdown?: {
+      clarity?: number;
+      fluency?: number;
+      confidence?: number;
+      relevance?: number;
+      [k: string]: number | undefined;
+    };
     rationale?: string;
   };
 }
@@ -894,6 +901,7 @@ export async function createDgxVoiceAgentSession(params: {
   max_duration_secs?: number;
   scoring?: boolean;
   display?: { agent_name?: string; subtitle?: string; title?: string; description?: string; show_result?: boolean };
+  metadata?: Record<string, unknown>;
   qr?: boolean;
 }): Promise<{ ok: boolean; data?: DgxVoiceAgentSession; latencyMs: number; error?: string }> {
   const { gatewayUrl, apiKey, hasKey } = getDgxConfig();
@@ -956,5 +964,63 @@ export async function getDgxVoiceAgentSession(sessionId: string): Promise<{
       latencyMs: Date.now() - started,
       error: err instanceof Error ? err.message : "Failed to inspect voice agent session",
     };
+  }
+}
+
+export async function getDgxVoiceAgentIceConfig(joinToken: string): Promise<{
+  ok: boolean;
+  iceConfig?: Record<string, unknown>;
+  error?: string;
+}> {
+  const { gatewayUrl } = getDgxConfig();
+  try {
+    const res = await dgxFetch(
+      `${gatewayUrl}/voice-agent/demo/api/ice-config?token=${encodeURIComponent(joinToken)}`,
+      { timeoutMs: 12000 },
+    );
+    const raw = res.text();
+    if (!res.ok) {
+      return { ok: false, error: parseDgxErrorMessage(raw, res.status) };
+    }
+    return { ok: true, iceConfig: JSON.parse(raw) as Record<string, unknown> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "ICE config fetch failed" };
+  }
+}
+
+export async function postDgxVoiceAgentOffer(
+  joinToken: string,
+  offer: { sdp: string; type: string; pc_id?: string | null; restart_pc?: boolean },
+): Promise<{
+  ok: boolean;
+  answer?: { sdp: string; type: RTCSdpType; pc_id?: string };
+  error?: string;
+}> {
+  const { gatewayUrl } = getDgxConfig();
+  try {
+    const res = await dgxFetch(
+      `${gatewayUrl}/voice-agent/demo/api/offer?token=${encodeURIComponent(joinToken)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sdp: offer.sdp,
+          type: offer.type || "offer",
+          pc_id: offer.pc_id ?? null,
+          restart_pc: offer.restart_pc ?? false,
+        }),
+        timeoutMs: 20000,
+      },
+    );
+    const raw = res.text();
+    if (!res.ok) {
+      return { ok: false, error: parseDgxErrorMessage(raw, res.status) };
+    }
+    return {
+      ok: true,
+      answer: JSON.parse(raw) as { sdp: string; type: RTCSdpType; pc_id?: string },
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "WebRTC offer failed" };
   }
 }

@@ -26,7 +26,8 @@ export async function POST(req: NextRequest) {
       stt?: { backend: "whisper" | "indic_conformer"; language?: string; hint?: string };
       max_duration_secs?: number;
       scoring?: boolean;
-      display?: { agent_name?: string; subtitle?: string; show_result?: boolean };
+      display?: { agent_name?: string; subtitle?: string; title?: string; description?: string; show_result?: boolean };
+      metadata?: Record<string, unknown>;
       qr?: boolean;
     };
 
@@ -41,6 +42,7 @@ export async function POST(req: NextRequest) {
       max_duration_secs: body.max_duration_secs ?? 180,
       scoring: body.scoring ?? false,
       display: body.display,
+      metadata: body.metadata,
       qr: body.qr ?? true,
     });
 

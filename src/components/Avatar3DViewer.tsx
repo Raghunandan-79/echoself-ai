@@ -11,6 +11,7 @@ interface Avatar3DViewerProps {
   landmarks?: AvatarLandmarks;
   state: "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
   audioUrl?: string | null;
+  liveMediaStream?: MediaStream | null;
   muted?: boolean;
   onSpeakingChange?: (speaking: boolean) => void;
 }
@@ -21,12 +22,15 @@ export function Avatar3DViewer({
   landmarks,
   state,
   audioUrl,
+  liveMediaStream = null,
   muted = false,
   onSpeakingChange,
 }: Avatar3DViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const liveAudioRef = useRef<HTMLAudioElement | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const liveAnalyserRef = useRef<AnalyserNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const headGroupRef = useRef<THREE.Group | null>(null);
@@ -241,9 +245,16 @@ export function Avatar3DViewer({
       const t = (performance.now() - clockStart) * 0.001;
       const curState = stateRef.current;
 
-      // Measure audio vocal energy from Web Audio analyser when playing
+      // Measure audio vocal energy from live WebRTC stream first, otherwise recorded clip analyser
       let rawOpen = 0;
-      if (analyserRef.current && audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
+      if (liveAnalyserRef.current) {
+        liveAnalyserRef.current.getByteFrequencyData(freqBuf);
+        let sum = 0;
+        for (let b = 2; b < 28; b++) {
+          sum += freqBuf[b];
+        }
+        rawOpen = Math.min(1.0, Math.pow(sum / (26 * 110), 1.15));
+      } else if (analyserRef.current && audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
         analyserRef.current.getByteFrequencyData(freqBuf);
         let sum = 0;
         // Focus bins ~2..28 covering fundamental & speech formants
@@ -358,15 +369,60 @@ export function Avatar3DViewer({
     audio.play().catch(() => undefined);
   }, [audioUrl, muted]);
 
+  // Attach live WebRTC incoming MediaStream -> hidden <audio> + Web Audio AnalyserNode for zero-latency 3D lip-sync
+  useEffect(() => {
+    const liveAudio = liveAudioRef.current;
+    if (!liveMediaStream) {
+      liveAnalyserRef.current = null;
+      if (liveAudio) liveAudio.srcObject = null;
+      return;
+    }
+
+    if (liveAudio) {
+      liveAudio.muted = muted;
+      liveAudio.srcObject = liveMediaStream;
+      void liveAudio.play().catch(() => undefined);
+    }
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = audioCtxRef.current || new AudioCtx();
+    audioCtxRef.current = ctx;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => undefined);
+    }
+
+    const streamSrc = ctx.createMediaStreamSource(liveMediaStream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.45;
+    // Note: liveAudio plays the stream cleanly; don't connect analyser to ctx.destination to avoid double echo
+    streamSrc.connect(analyser);
+    liveAnalyserRef.current = analyser;
+
+    return () => {
+      streamSrc.disconnect();
+      analyser.disconnect();
+      liveAnalyserRef.current = null;
+    };
+  }, [liveMediaStream, muted]);
+
   // Interrupt playback cleanly if user triggers interrupt or mute changes
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-    audio.muted = muted;
-    if (state === "INTERRUPTED") {
-      audio.pause();
-      audio.currentTime = 0;
-      setAudioPlaying(false);
+    if (audio) {
+      audio.muted = muted;
+      if (state === "INTERRUPTED") {
+        audio.pause();
+        audio.currentTime = 0;
+        setAudioPlaying(false);
+      }
+    }
+    if (liveAudioRef.current) {
+      liveAudioRef.current.muted = muted;
     }
   }, [state, muted]);
 
@@ -443,12 +499,18 @@ export function Avatar3DViewer({
         className="hidden"
       />
 
+      <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
+
       {/* Interactive 3D & Blender Export Overlay Controls */}
       <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-zinc-950/80 border border-white/10 px-2.5 py-1 text-[10px] text-zinc-300 backdrop-blur-md">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
           <span>Drag to rotate 3D mesh</span>
-          {audioPlaying && <span className="text-emerald-300 font-medium">· Live 3D Lip Sync</span>}
+          {(audioPlaying || Boolean(liveMediaStream)) && (
+            <span className="text-emerald-300 font-medium">
+              · {liveMediaStream ? "Real-Time WebRTC Call Sync" : "Live 3D Lip Sync"}
+            </span>
+          )}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5">
