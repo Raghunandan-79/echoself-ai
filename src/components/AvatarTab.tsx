@@ -117,7 +117,7 @@ export default function AvatarTab({
   const [visionCallActive, setVisionCallActive] = useState(false);
   const [visionCallMuted, setVisionCallMuted] = useState(false);
   const [visionMicLevel, setVisionMicLevel] = useState(0);
-  const [proactiveQuiet, setProactiveQuiet] = useState(true);
+  const [proactiveQuiet, setProactiveQuiet] = useState(!callOnly);
   const visionVideoRef = useRef<HTMLVideoElement | null>(null);
   const visionStreamRef = useRef<MediaStream | null>(null);
   const vadMicStreamRef = useRef<MediaStream | null>(null);
@@ -576,11 +576,11 @@ export default function AvatarTab({
           speechFrames = Math.max(0, speechFrames - 1);
         }
 
-        // End speech turn after 400ms pause or 9s max turn for fast live responsiveness
+        // New speech extends the turn until a short pause, with a 9s limit.
         if (
           heardSpeech &&
           vadRecRef.current?.state === "recording" &&
-          (now - lastSpeechAt > 400 || now - recStartAt > 9000)
+          (now - lastSpeechAt > 340 || now - recStartAt > 9000)
         ) {
           discardOnStop = false;
           vadRecRef.current.stop();

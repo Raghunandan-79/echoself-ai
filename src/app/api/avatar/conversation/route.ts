@@ -10,12 +10,13 @@ import {
   retrieveRelevantMemories,
 } from "@/lib/avatar-store";
 import { getUploadsDir } from "@/lib/db";
-import { callIssue, requestCallReply, spokenReply } from "@/lib/call-replies";
-import { asksForObjectLabel, localObjectReply } from "@/lib/call-vision";
+import { callIssue, callModelPlan, requestCallReply, spokenReply } from "@/lib/call-replies";
+import { asksForObjectLabel, asksOnlyForHeldObject, firstVisualSentence, localObjectReply, needsCallCamera } from "@/lib/call-vision";
 import { type ChatContentPart, transcribeDgxStt } from "@/lib/dgx";
 import { detectLocalObjects, transcribeLocalAudio, type YoloDetectedObject } from "@/lib/local-engine";
 
 export async function POST(req: NextRequest) {
+  const started = performance.now();
   try {
     const contentType = req.headers.get("content-type") || "";
     let avatarId = "";
@@ -60,6 +61,7 @@ export async function POST(req: NextRequest) {
               mimeType: audioFile.type || "audio/webm",
               backend: "indic",
               language: sttLanguage,
+              timeoutMs: renderVideo ? undefined : 12000,
             });
             sttLatencyMs = stt.latencyMs;
             userText = (stt.text || "").trim();
@@ -150,21 +152,17 @@ export async function POST(req: NextRequest) {
         content: m.role === "assistant" ? spokenReply(m.text) : m.text,
       }));
 
-    // Keep visual follow-ups on the vision model, but skip image analysis for
-    // ordinary speech. Explicit text-chat image attachments always use vision.
-    const visualCue = /\b(see|look|watch|show\w*|holding|hold|held|wear\w*|hand\w*|face|appear\w*|camera|screen|room|background|behind|front|object\w*|identify|detect|recognize|read|written|visible|colo[u]?r|brand|logo|gesture|finger\w*|doing|this|that|these|those|picture|image|photo|here|count|how many|what about now)\b/i;
-    const visualFollowUp = /\b(it|its|they|them|now|again|and)\b/i.test(effectiveText) &&
-      historyTurns.some((turn) => turn.role === "user" && visualCue.test(turn.content));
+    // Explicit text-chat attachments and proactive observations still use vision.
+    const previousQuestion = historyTurns.findLast(turn => turn.role === "user")?.content;
     const hasCameraFrame = cameraFrameDataUrl.startsWith("data:image/") &&
-      (mode !== "voice_chat" || proactiveCheck || visualCue.test(effectiveText) ||
-        visualFollowUp || sttLanguage !== "en" || /[^\x00-\x7F]/.test(effectiveText));
+      (mode !== "voice_chat" || proactiveCheck || needsCallCamera(effectiveText, previousQuestion));
+    const heldObjectOnly = hasCameraFrame && !proactiveCheck && asksOnlyForHeldObject(effectiveText);
     let yoloObjects: YoloDetectedObject[] = [];
     let yoloHeld: YoloDetectedObject[] = [];
     let yoloLatencyMs: number | undefined;
 
-    const targetModel = hasCameraFrame
-      ? process.env.DGX_VISION_MODEL || "qwen3-vl:8b-instruct"
-      : preferredModel || process.env.DGX_DEFAULT_MODEL || "llama3.1:8b";
+    const live = !renderVideo && (mode === "voice_chat" || proactiveCheck);
+    const plan = callModelPlan(effectiveText, hasCameraFrame, live, preferredModel);
 
     const systemPrompt = [
       `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
@@ -173,8 +171,10 @@ export async function POST(req: NextRequest) {
       hasCameraFrame
         ? [
             "LIVE CAMERA VISION ACTIVE:",
-            "- Ground visual answers in the current webcam frame. The user may have changed objects since the last turn.",
-            "- For 'what am I holding', look for an object visibly in the person's hand and ignore objects on furniture or in the background.",
+            "- Use the current webcam frame as evidence. Earlier camera replies describe earlier frames.",
+            "- Answer only the visual question asked. Mention clothing, appearance, signs, or the background only when the user asks about them.",
+            "- For 'what am I holding', focus on the item visibly in the person's hand.",
+            heldObjectOnly ? "- Give exactly one short sentence that names the held item or asks for a clearer view. Leave out the rest of the scene." : "",
             "- For questions about text, brands, or details, describe only what is legible or visible.",
             "- If the item is unclear or out of frame, briefly ask the user to hold it closer or turn it toward the camera.",
             "- Keep replies concise and natural (1–2 crisp spoken sentences, plain text only).",
@@ -183,6 +183,7 @@ export async function POST(req: NextRequest) {
       "",
       "MEMORY & STYLE RULES:",
       "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
+      "- Address the latest request. Leave out unrelated observations from past camera turns.",
       "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
       "",
       "Personal Memories:",
@@ -197,18 +198,17 @@ export async function POST(req: NextRequest) {
       : effectiveText;
 
     const llmRes = await requestCallReply({
-      model: targetModel,
+      ...plan,
       messages: [
         { role: "system", content: systemPrompt },
-        ...historyTurns,
+        ...(heldObjectOnly ? [] : historyTurns),
         { role: "user", content: userContent },
       ],
       temperature: hasCameraFrame ? 0.25 : 0.45,
-      maxTokens: mode === "voice_chat" || proactiveCheck ? 85 : hasCameraFrame ? 105 : 180,
-      timeoutMs: hasCameraFrame ? 25000 : 18000,
     }, hasCameraFrame);
 
     let replyText = llmRes.ok ? spokenReply(llmRes.content) : "";
+    if (heldObjectOnly) replyText = firstVisualSentence(replyText);
     let modelUsed = llmRes.model;
     const llmLatencyMs = llmRes.latencyMs;
     if (!replyText) {
@@ -237,6 +237,7 @@ export async function POST(req: NextRequest) {
       cloudVoice,
       renderVideo,
       hqEnhance,
+      voiceTimeoutMs: live ? (cloudVoice ? 3200 : 1800) : undefined,
     });
 
     const assistantMessage = appendAvatarMessage({
@@ -254,6 +255,12 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     });
 
+    const timing = [
+      ["stt", sttLatencyMs],
+      ["dgx", llmLatencyMs],
+      ["tts", media.ttsLatencyMs],
+      ["total", performance.now() - started],
+    ].flatMap(([name, ms]) => typeof ms === "number" ? [`${name};dur=${Math.round(ms)}`] : []);
     return NextResponse.json({
       ok: true,
       userMessage,
@@ -269,7 +276,7 @@ export async function POST(req: NextRequest) {
       lipSyncLatencyMs: media.lipSyncLatencyMs,
       memoriesUsed: relevantMemories,
       mediaWarning: media.ok ? undefined : media.audioUrl ? "Video unavailable" : "Use device speech",
-    });
+    }, { headers: { "Server-Timing": timing.join(", ") } });
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Conversation failed" },

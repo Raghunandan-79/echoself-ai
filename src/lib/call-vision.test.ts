@@ -1,7 +1,23 @@
 /// <reference types="bun" />
 import { expect, test } from "bun:test";
-import { asksForObjectLabel, localObjectReply } from "./call-vision";
+import { asksForObjectLabel, asksOnlyForHeldObject, firstVisualSentence, localObjectReply, needsCallCamera } from "./call-vision";
 import type { YoloDetectedObject } from "./local-engine";
+
+test("a fresh held-item question keeps the answer and drops extra scene commentary", () => {
+  expect(asksOnlyForHeldObject("What am I holding in my hand?")).toBe(true);
+  expect(asksOnlyForHeldObject("What am I holding and what am I wearing?")).toBe(false);
+  expect(asksOnlyForHeldObject("Can you read the label on what I'm holding?")).toBe(false);
+  expect(firstVisualSentence("You're holding a mouse. You're also wearing a gray jacket."))
+    .toBe("You're holding a mouse.");
+  expect(firstVisualSentence("Could you hold it closer?")).toBe("Could you hold it closer?");
+});
+
+test("casual references and math questions do not attach a webcam frame", () => {
+  expect(needsCallCamera("Explain this equation and solve it.")).toBe(false);
+  expect(needsCallCamera("What am I holding?")).toBe(true);
+  expect(needsCallCamera("What color is it?", "What am I holding?")).toBe(true);
+  expect(needsCallCamera("What color is it?", "Tell me about Mars")).toBe(false);
+});
 
 function detection(label: string, confidence: number, flags: Partial<YoloDetectedObject> = {}): YoloDetectedObject {
   return { label, confidence, isPerson: false, boxNorm: [0.2, 0.2, 0.4, 0.6], ...flags };

@@ -156,7 +156,7 @@ export default function VisionRoom({
             : <button className={styles.join} onClick={start}><Video size={20}/> Start video call</button>}
             <p className={styles.privacy}>
               {connecting ? "Allow camera and microphone access in your browser to join."
-                : "Starting a call shares microphone clips and camera snapshots for AI analysis, including during quiet pauses."}
+                : "When you speak, EchoSelf processes a microphone clip and sends camera snapshots to DGX for visual questions."}
               {cloudVoice && " DGX receives reply text for speech synthesis."}
             </p>
           </div>

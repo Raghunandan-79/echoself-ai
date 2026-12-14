@@ -29,30 +29,19 @@ interface DgxHttpResponse {
   json: <T>() => T;
 }
 
-async function resolveCandidateIps(hostname: string): Promise<string[]> {
+async function resolveCandidateIps(hostname: string, timeoutMs: number): Promise<string[]> {
   const ips: string[] = [];
   const cached = lastGoodIpByHost.get(hostname);
   if (cached) ips.push(cached);
 
   try {
-    const v4 = await dns.promises.resolve4(hostname);
+    const resolver = new dns.promises.Resolver({ timeout: timeoutMs, tries: 1 });
+    const v4 = await resolver.resolve4(hostname);
     for (const ip of v4) {
       if (!ips.includes(ip)) ips.push(ip);
     }
   } catch {
-    // Ignore IPv4 DNS error and fall back to general lookup
-  }
-
-  if (ips.length === 0) {
-    try {
-      const records = await dns.promises.lookup(hostname, { all: true });
-      const sorted = [...records].sort((a, b) => a.family - b.family);
-      for (const r of sorted) {
-        if (!ips.includes(r.address)) ips.push(r.address);
-      }
-    } catch {
-      // Fallback lets https connect by hostname directly
-    }
+    // The system lookup already ran. Keep any previously known edge.
   }
 
   return ips.length > 0 ? ips : [hostname];
@@ -243,8 +232,9 @@ async function dgxFetch(
       if (lastGoodIpByHost.get(url.hostname) === ip) {
         lastGoodIpByHost.delete(url.hostname);
       }
-      if (ip === url.hostname) {
-        const candidates = await resolveCandidateIps(url.hostname);
+      const dnsBudget = Math.min(650, deadline - Date.now());
+      if (ip === url.hostname && dnsBudget > 0) {
+        const candidates = await resolveCandidateIps(url.hostname, dnsBudget);
         attempts.push(...candidates.filter(candidate => candidate !== ip).slice(0, 2));
       }
     }
@@ -304,7 +294,7 @@ export function getDgxConfig() {
   return { baseUrl, gatewayUrl, apiKey, hasKey: Boolean(apiKey) };
 }
 
-export async function listDgxModels(): Promise<{
+export async function listDgxModels(timeoutMs = 12000): Promise<{
   ok: boolean;
   baseUrl: string;
   models: DgxModelInfo[];
@@ -323,7 +313,7 @@ export async function listDgxModels(): Promise<{
   try {
     const res = await dgxFetch(`${baseUrl}/models`, {
       headers: { Authorization: `Bearer ${apiKey}` },
-      timeoutMs: 12000,
+      timeoutMs,
     });
 
     if (!res.ok) {

@@ -37,6 +37,7 @@ async function synthesizeWindowsLocalVoice(params: {
   voiceId: string;
   speed: number;
   outputPath: string;
+  timeoutMs?: number;
 }): Promise<{ ok: boolean; latencyMs: number; speechCues?: SpeechCue[]; error?: string }> {
   const started = Date.now();
   const winVoiceName =
@@ -67,7 +68,7 @@ async function synthesizeWindowsLocalVoice(params: {
     const { stdout } = await execFileAsync(
       "powershell",
       ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")],
-      { timeout: 6000, windowsHide: true },
+      { timeout: params.timeoutMs ?? 6000, windowsHide: true },
     );
     const speechCues: SpeechCue[] = [];
     for (const row of stdout.split(/\r?\n/)) {
@@ -91,6 +92,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
   renderVideo?: boolean;
   hqEnhance?: boolean;
   cloudVoice?: boolean;
+  voiceTimeoutMs?: number;
 }): Promise<{
   ok: boolean;
   audioUrl?: string;
@@ -125,6 +127,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
       voiceId,
       speed: params.speedOverride ?? params.avatar.speakingSpeed ?? 1.0,
       outputPath: audioPath,
+      timeoutMs: params.voiceTimeoutMs,
     });
     ttsLatencyMs = synth.latencyMs;
     speechCues = synth.speechCues;
@@ -154,7 +157,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
       input: cleanText,
       voice: voiceId,
       backend: isIndic ? "indic" : undefined,
-      timeoutMs: params.cloudVoice ? 10000 : 95000,
+      timeoutMs: params.voiceTimeoutMs ?? (params.cloudVoice ? 10000 : 95000),
     });
     ttsLatencyMs = tts.latencyMs;
     if (!tts.ok || !tts.audioBuffer) {

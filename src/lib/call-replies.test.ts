@@ -1,7 +1,25 @@
 /// <reference types="bun" />
 import { expect, test } from "bun:test";
-import { callIssue, requestCallReply, spokenReply } from "./call-replies";
+import { callIssue, callModelPlan, requestCallReply, spokenReply } from "./call-replies";
 import { KNOWN_DGX_CATALOG } from "./dgx";
+
+test("voice turns use DGX fast or reasoning models and visual turns use DGX vision", () => {
+  const casual = callModelPlan("How are you?", false, true, "");
+  const reasoning = callModelPlan("Solve this equation", false, true, "");
+  const visual = callModelPlan("What am I holding?", true, true, "");
+  expect(casual.model).toBe(process.env.DGX_FAST_MODEL || "qwen3.8-flash-next");
+  expect(reasoning.model).toBe(process.env.DGX_REASONING_MODEL || "gpt-oss:20b");
+  expect(reasoning.maxTokens).toBeGreaterThan(casual.maxTokens);
+  expect(visual.model).toBe(process.env.DGX_VISION_MODEL || "qwen3-vl:8b-instruct");
+  expect(callModelPlan("Compare the options", false, true, "llama3.1:8b").model).toBe("llama3.1:8b");
+});
+
+test("a nearly exhausted reply budget skips the model catalog", async () => {
+  const result = await requestCallReply({model: "missing", messages: [], timeoutMs: 9000}, false,
+    async ({model}) => ({ model, ok: false, error: "HTTP 503", content: "", latencyMs: 8500 }),
+    async () => { throw Error("unexpected catalog request"); });
+  expect(result.error).toBe("HTTP 503");
+});
 
 test("detector scores stay out of replies while ordinary percentages remain", () => {
   expect(spokenReply("I see a phone (80% confidence).")).toBe("I see a phone.");

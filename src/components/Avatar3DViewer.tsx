@@ -819,15 +819,12 @@ vec3 speechTile(float index, vec2 uv) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-    // Never block the call on a cold model. Join late frames at the audio clock.
-    const deadline = new Promise<void>(resolve => window.setTimeout(resolve, 480));
-    void Promise.race([prepare().catch(() => undefined), deadline]).then(() => {
-      if (signal.aborted) return;
-      void audio.play().then(() => {
-        if (!signal.aborted && audioCtxRef.current?.state === "suspended") setBlocked(true);
-      }).catch(() => {
-        if (!signal.aborted) setBlocked(true);
-      });
+    // Use local speech poses during playback until neural frames reach the browser.
+    void prepare().catch(() => undefined);
+    void audio.play().then(() => {
+      if (!signal.aborted && audioCtxRef.current?.state === "suspended") setBlocked(true);
+    }).catch(() => {
+      if (!signal.aborted) setBlocked(true);
     });
     return () => {
       controller.abort();

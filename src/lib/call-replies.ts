@@ -1,5 +1,25 @@
 import { callDgxChat, listDgxModels } from "./dgx";
 
+export function callModelPlan(question: string, vision: boolean, live: boolean, preferredModel: string) {
+  const defaultModel = process.env.DGX_DEFAULT_MODEL || "llama3.1:8b";
+  const reasoningModel = process.env.DGX_REASONING_MODEL || "gpt-oss:20b";
+  if (vision) return {
+    model: process.env.DGX_VISION_MODEL || "qwen3-vl:8b-instruct",
+    maxTokens: live ? 120 : 220,
+    timeoutMs: live ? 15000 : 25000,
+  };
+
+  const needsReasoning = /\b(solve|calculate|equation|prove|derive|debug|analy[sz]e|compare|reasoning|step[ -]by[ -]step)\b/i.test(question);
+  const model = preferredModel || (needsReasoning ? reasoningModel
+    : live ? process.env.DGX_FAST_MODEL || "qwen3.8-flash-next" : defaultModel);
+  const reasoning = model === reasoningModel || model.startsWith("gpt-oss:");
+  return {
+    model,
+    maxTokens: reasoning ? 768 : live ? 100 : 180,
+    timeoutMs: reasoning ? 18000 : live ? 9000 : 18000,
+  };
+}
+
 export function spokenReply(text: string) {
   return text.replace(/\s*\(\s*\d+(?:\.\d+)?%\s+confidence\s*\)/gi, "")
     .replace(/\s*,?\s+with\s+\d+(?:\.\d+)?%\s+confidence\b/gi, "").trim();
@@ -25,12 +45,14 @@ export async function requestCallReply(
   if (first.content || (first.error && !/^HTTP (400|404|422|502|503)\b/.test(first.error))) return first;
   // Only retry a compatible model actually advertised by this gateway.
   const started = Date.now();
-  const available = await catalog();
+  const remainingBeforeLookup = (params.timeoutMs ?? 18000) - first.latencyMs;
+  if (remainingBeforeLookup < 2000) return first;
+  const available = await catalog(Math.min(1500, remainingBeforeLookup - 1500));
   const alternate = available.models.find(m => m.id !== params.model &&
     (vision ? m.supportsVision : !m.supportsVision && /^(llm|fast_llm)$/.test(m.role) &&
       !/embed|rerank|tts|whisper|audio|moderation/i.test(m.id)));
   const remaining = (params.timeoutMs ?? 18000) - first.latencyMs - (Date.now() - started);
   if (!alternate || remaining < 1500) return first;
-  const retry = await chat({ ...params, model: alternate.id, timeoutMs: remaining });
+  const retry = await chat({ ...params, model: alternate.id, maxTokens: Math.min(params.maxTokens ?? 180, 180), timeoutMs: remaining });
   return { ...retry, latencyMs: first.latencyMs + Date.now() - started };
 }
