@@ -86,7 +86,9 @@ def tiles(session, name, windows, rms):
     threshold = max(.003, np.percentile(rms, 90) * .065)
     for i, frame in enumerate(infer(session, name, windows)):
         weight = np.clip((energy[i] - .0008) / threshold, 0, 1)
-        if weight == 0:
+        # Neighboring speech may smooth an active frame, but must not start
+        # moving the lips before this frame contains sound.
+        if rms[i] <= .0008 or weight == 0:
             yield original
             continue
         patch = cv2.remap(frame, map_x, map_y, cv2.INTER_CUBIC)
@@ -134,9 +136,14 @@ def restore_tiles(name, patches):
         field = coords + cv2.remap(np.clip(flow, -6, 6), sample, None, cv2.INTER_LINEAR) * 3.75
         sharp = cv2.remap(high[best], field, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         predicted = cv2.remap(patch, sample, None, cv2.INTER_CUBIC)
-        # Preserve the model's shading and motion, reduce restoration on uncertain matches.
+        # Match broad color and shading without superimposing the predicted lip
+        # edges over the aligned sharp pose.
         confidence = float(np.clip(1 - scores[best] / 2400, .5, 1))
-        yield cv2.addWeighted(sharp, confidence, predicted, 1 - confidence, 0)
+        sharp_base = cv2.GaussianBlur(sharp, (0, 0), 4)
+        predicted_base = cv2.GaussianBlur(predicted, (0, 0), 4)
+        shading = predicted_base.astype(np.float32) - sharp_base
+        shading = np.clip(shading, -32, 32) * (1 - confidence)
+        yield np.clip(sharp + shading, 0, 255).astype(np.uint8)
 
 
 def render_sheet(session, name, path):

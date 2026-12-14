@@ -1,0 +1,47 @@
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: #101818;
+  color: #f4f7f6;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 16px 12px 21px;
+}
+.heading h2 { font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
+.heading button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: #aebeba;
+}
+.heading button:hover { background: #23302d; color: #e9faf2; }
+.scroll { overflow: auto; overscroll-behavior: contain; padding: 0 12px 20px; }
+.scroll section + section { margin-top: 18px; padding-top: 13px; border-top: 1px solid #293633; }
+.scroll h3 { color: #bdcec8; font-size: 12px; font-weight: 600; padding: 12px 9px 6px; }
+.scroll ul { display: grid; gap: 3px; }
+.scroll li button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  text-align: left;
+}
+.scroll li button:hover { background: #1c2825; }
+.scroll li button[aria-current] { background: #1d3029; border-color: #34584a; }
+.scroll li button svg { flex: none; color: #9bdac1; }
+.entry { display: grid; gap: 2px; min-width: 0; }
+.entry strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; }
+.entry small, .note { color: #aebeba; font-size: 12px; }
+.note { padding: 8px 9px; }
+.sidebar button:focus-visible { outline: 2px solid #9bf0cf; outline-offset: -2px; }

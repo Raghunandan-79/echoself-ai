@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { acousticMouth, easeTime, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
 import type { AvatarLandmarks, SpeechCue } from "@/lib/types";
 
 export type Avatar3DStyle = "photo3d" | "animated";
@@ -215,7 +215,6 @@ export function Avatar3DViewer({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const liveAnalyserRef = useRef<AnalyserNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const headGroupRef = useRef<THREE.Group | null>(null);
   const companion = /^\/avatars\/(kabir|meera)\.png$/.exec(photoUrl)?.[1];
   const neural = useRef<{ texture: THREE.Texture; count: number } | null>(null);
@@ -526,6 +525,8 @@ vec3 speechTile(float index, vec2 uv) {
 
     const freqBuf = new Uint8Array(256);
     const samples = new Float32Array(512);
+    const recordedPoses: { time: number; pose: ReturnType<typeof acousticMouth> }[] = [];
+    let recordedSource = "";
     let previousTime = 0;
     let previousState = stateRef.current;
     let listenAt = -10;
@@ -573,17 +574,34 @@ vec3 speechTile(float index, vec2 uv) {
       }
       const audio = audioRef.current;
       const live = liveAnalyserRef.current;
-      const playing = audio && !audio.paused && !audio.ended && audio.readyState >= 2;
+      const playing = audio && !audio.paused && !audio.ended && !audio.seeking && audio.readyState >= 2;
+      const outputContext = analyserRef.current ? audioCtxRef.current ?? undefined : undefined;
+      const audibleTime = playing ? audibleMediaTime(audio.currentTime, audio.playbackRate, outputContext) : -1;
+      if (!playing || audio.src !== recordedSource ||
+          audio.currentTime < (recordedPoses.at(-1)?.time ?? 0)) {
+        recordedSource = audio?.src ?? "";
+        recordedPoses.length = 0;
+      }
       const analyser = live || (playing ? analyserRef.current : null);
       const cues = cuesRef.current;
       let open = 0, spread = 0, teeth = 0;
       if (!live && playing && cues?.length) {
         // The playback clock follows buffering, playback speed and seeks.
-        [open, spread, teeth] = timedMouth(cues, audio.currentTime * 1000 + 16);
+        [open, spread, teeth] = timedMouth(cues, audibleTime * 1000);
       } else if (analyser) {
         analyser.getFloatTimeDomainData(samples);
         analyser.getByteFrequencyData(freqBuf);
-        [open, spread, teeth] = acousticMouth(samples, freqBuf, analyser.context.sampleRate);
+        const pose = acousticMouth(samples, freqBuf, analyser.context.sampleRate);
+        if (playing && !live) {
+          // Match fallback poses to the queued samples that are reaching the speakers.
+          const last = recordedPoses.at(-1);
+          if (last?.time === audio.currentTime) last.pose = pose;
+          else recordedPoses.push({ time: audio.currentTime, pose });
+          while (recordedPoses.length > 1 && recordedPoses[1].time <= audibleTime) recordedPoses.shift();
+          if (recordedPoses[0].time <= audibleTime) [open, spread, teeth] = recordedPoses[0].pose;
+        } else {
+          [open, spread, teeth] = pose;
+        }
       } else if (pulseRef.current && curState === "SPEAKING") {
         // Device speech exposes word boundaries but no PCM samples.
         const word = pulseRef.current.current;
@@ -598,10 +616,10 @@ vec3 speechTile(float index, vec2 uv) {
       }
       const accent = Math.exp(-Math.pow((t - accentAt - .10) / .12, 2));
       const reaction = Math.exp(-Math.max(0, t - expressionAt - .28) / .52);
-      const clip = playing && !live ? neural.current : null;
+      const clip = playing && audibleTime >= 0 && !live ? neural.current : null;
       const strength = mouthUniforms.uBlend;
       if (clip) {
-        const frame = Math.min(clip.count - 1, audio!.currentTime * 25);
+        const frame = Math.min(clip.count - 1, audibleTime * speechFramesPerSecond);
         mouthUniforms.uSheet.value = clip.texture;
         mouthUniforms.uGrid.value.set(16, Math.ceil(clip.count / 16));
         mouthUniforms.uFrame.value = Math.floor(frame);
@@ -767,12 +785,13 @@ vec3 speechTile(float index, vec2 uv) {
     }
     audio.src = audioUrl;
 
-    if (!analyserRef.current && !cuesRef.current?.length) {
+    if (!analyserRef.current) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx && !audioCtxRef.current) {
-        const ctx = new AudioCtx();
+      if (AudioCtx) {
+        const existing = audioCtxRef.current;
+        const ctx = existing ?? new AudioCtx();
         // A suspended graph can swallow otherwise playable media.
         if (ctx.state === "running") {
           const src = ctx.createMediaElementSource(audio);
@@ -782,9 +801,8 @@ vec3 speechTile(float index, vec2 uv) {
           src.connect(analyser);
           analyser.connect(ctx.destination);
           audioCtxRef.current = ctx;
-          sourceNodeRef.current = src;
           analyserRef.current = analyser;
-        } else {
+        } else if (!existing) {
           void ctx.close();
         }
       }
@@ -970,7 +988,7 @@ vec3 speechTile(float index, vec2 uv) {
           else onSpeakingChange?.(false);
         }}
         crossOrigin="anonymous"
-        onPlay={() => {
+        onPlaying={() => {
           setAudioPlaying(true);
           onSpeakingChange?.(true);
         }}

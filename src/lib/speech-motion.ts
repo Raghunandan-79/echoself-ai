@@ -59,6 +59,15 @@ export function acousticMouth(samples: Float32Array, spectrum: Uint8Array, sampl
 
 export const easeTime = (seconds: number, tau: number) => 1 - Math.exp(-seconds / tau);
 
+export const speechFramesPerSecond = 25;
+
+export function audibleMediaTime(mediaTime: number, rate: number, context?: Pick<AudioContext, "state" | "baseLatency" | "outputLatency">) {
+  if (context?.state !== "running") return mediaTime;
+  const latency = (context.baseLatency || 0) + (context.outputLatency || 0);
+  // These values report seconds of wall time. Convert them to media time.
+  return mediaTime - Math.min(.25, Math.max(0, latency)) * rate;
+}
+
 // Browser speech gives word boundaries instead of PCM. Estimate the sounds
 // between boundaries and reset the estimate as each real word begins.
 export function estimateSpeech(text: string): SpeechCue[] {

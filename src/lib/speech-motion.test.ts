@@ -1,9 +1,21 @@
 /// <reference types="bun" />
 import { expect, test } from "bun:test";
-import { acousticMouth, easeTime, estimateSpeech, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, estimateSpeech, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
 import type { SpeechCue } from "./types";
 
 const cues: SpeechCue[] = [[30, 70, 21], [100, 180, 2], [280, 90, 21], [370, 120, 7], [490, 100, 6]];
+
+test("neural frame and viseme clocks account for the device's audio delay", () => {
+  const context = { state: "running", baseLatency: .01, outputLatency: .07 } as const;
+  const time = audibleMediaTime(.27, 1, context);
+  expect(time).toBeCloseTo(.19);
+  expect(Math.floor(time * speechFramesPerSecond)).toBe(4);
+  expect(timedMouth(cues, audibleMediaTime(.12, 1, context) * 1000)[0]).toBe(0);
+  expect(audibleMediaTime(.03, 1, context)).toBeLessThan(0);
+  expect(audibleMediaTime(.27, 2, context)).toBeCloseTo(.11);
+  expect(audibleMediaTime(.27, 1)).toBe(.27);
+  expect(audibleMediaTime(.27, 1, { ...context, state: "suspended" })).toBe(.27);
+});
 
 test("browser speech has multiple poses per word, with lip closures and pauses", () => {
   const word = estimateSpeech("boom!");

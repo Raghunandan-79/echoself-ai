@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import CompanionPicker from "./CompanionPicker";
 import ui from "./Studio.module.css";
-import { Activity, AudioLines, Clock, Mic, Sparkles, UserCheck, Wand2 } from "lucide-react";
+import { Activity, AudioLines, Mic, PanelLeft, Sparkles, UserCheck, Wand2 } from "lucide-react";
 import type {
+  AvatarConversationSummary,
   DgxVoiceClone,
   DgxVoiceCloneLimits,
   DgxVoicePreset,
@@ -15,6 +16,7 @@ import type {
 import dynamic from "next/dynamic";
 import DirectorTab from "./DirectorTab";
 import { FlashlightTracker } from "./FlashlightCard";
+import HistorySidebar from "./HistorySidebar";
 import ModelsTab, { type ModelsSnapshot } from "./ModelsTab";
 import PlaygroundTab from "./PlaygroundTab";
 import ProfilesTab from "./ProfilesTab";
@@ -29,6 +31,13 @@ const AvatarTab = dynamic(() => import("./AvatarTab"), {
 export default function StudioApp() {
   const [tab, setTab] = useState<TabId>("avatar");
   const [chatId, setChatId] = useState("");
+  const [runId, setRunId] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState(false);
+  const [conversations, setConversations] = useState<AvatarConversationSummary[]>([]);
+  const historyDialog = useRef<HTMLDialogElement>(null);
+  const historyToggle = useRef<HTMLButtonElement>(null);
   function switchTab(next: TabId) {
     setChatId("");
     setTab(next);
@@ -73,10 +82,38 @@ export default function StudioApp() {
 
   const loadRuns = useCallback(async () => {
     const res = await fetch("/api/runs", { cache: "no-store" });
-    if (res.ok) {
-      const data = (await res.json()) as { runs: StudioRun[] };
-      setRuns(data.runs || []);
-    }
+    if (!res.ok) throw new Error("Could not load creations");
+    const data = (await res.json()) as { runs: StudioRun[] };
+    setRuns(data.runs || []);
+  }, []);
+
+  const loadConversations = useCallback(async () => {
+    const res = await fetch("/api/avatar/conversations?summary=1", { cache: "no-store" });
+    if (!res.ok) throw new Error("Could not load conversations");
+    const data = (await res.json()) as { conversations: AvatarConversationSummary[] };
+    setConversations(data.conversations || []);
+  }, []);
+
+  const refreshConversations = useCallback(() => {
+    void loadConversations().catch(() => setHistoryError(true));
+  }, [loadConversations]);
+
+  useEffect(() => {
+    void Promise.allSettled([loadRuns(), loadConversations()]).then(results => {
+      setHistoryError(results.some(result => result.status === "rejected"));
+      setHistoryLoading(false);
+    });
+    window.addEventListener("focus", refreshConversations);
+    return () => window.removeEventListener("focus", refreshConversations);
+  }, [loadRuns, loadConversations, refreshConversations]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 901px)");
+    const closeMobileMenu = () => {
+      if (desktop.matches) historyDialog.current?.close();
+    };
+    desktop.addEventListener("change", closeMobileMenu);
+    return () => desktop.removeEventListener("change", closeMobileMenu);
   }, []);
 
   const loadModels = useCallback(async (probe = false) => {
@@ -91,16 +128,16 @@ export default function StudioApp() {
     void loadProfiles();
     void loadLocalClones();
     void loadVoiceClones();
-    void loadRuns();
     void loadModels(false);
-  }, [loadProfiles, loadLocalClones, loadVoiceClones, loadRuns, loadModels]);
+  }, [loadProfiles, loadLocalClones, loadVoiceClones, loadModels]);
 
   const handleDeleteRun = async (id: string) => {
-    await fetch(`/api/runs?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    void loadRuns();
+    const response = await fetch(`/api/runs?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) throw new Error("Could not remove creation");
+    setRuns(prev => prev.filter(run => run.id !== id));
   };
 
-  const navItems: Array<{ id: TabId; label: string; badge?: number; icon: React.ReactNode }> = [
+  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     {
       id: "avatar",
       label: "Companions",
@@ -109,7 +146,6 @@ export default function StudioApp() {
     {
       id: "profiles",
       label: "My Voices",
-      badge: localClones.length,
       icon: <Mic className="h-3.5 w-3.5" />,
     },
     {
@@ -122,13 +158,26 @@ export default function StudioApp() {
       label: "Script Lab",
       icon: <Sparkles className="h-3.5 w-3.5" />,
     },
-    {
-      id: "report",
-      label: "History",
-      badge: runs.length > 0 ? runs.length : undefined,
-      icon: <Clock className="h-3.5 w-3.5" />,
-    },
   ];
+
+  const openChat = (id: string) => {
+    setTab("avatar");
+    setChatId(id);
+    historyDialog.current?.close();
+  };
+
+  const openRun = (id: string) => {
+    switchTab("report");
+    setRunId(id);
+    historyDialog.current?.close();
+  };
+
+  const activeRun = runs.find(run => run.id === runId) ?? runs[0];
+  const sidebarProps = {
+    conversations, runs, openChat, openRun,
+    error: historyError, loading: historyLoading, activeChat: chatId,
+    activeRun: tab === "report" ? activeRun?.id : undefined,
+  };
 
   return (
     <div className={ui.shell}>
@@ -147,14 +196,34 @@ export default function StudioApp() {
               </button>
             ))}
           </nav>
-          <button className={ui.diagnostics} title="Engine diagnostics" aria-label="Engine diagnostics"
-            aria-pressed={tab === "models"} onClick={() => switchTab("models")}><Activity size={19}/></button>
+          <div className={ui.headerActions}>
+            <button type="button" className={`${ui.historySwitch} ${ui.desktopHistoryToggle}`} ref={historyToggle}
+              aria-expanded={historyOpen} onClick={() => setHistoryOpen(value => !value)}>
+              <PanelLeft size={16} /> History
+            </button>
+            <button type="button" className={`${ui.historySwitch} ${ui.mobileHistoryToggle}`} aria-haspopup="dialog"
+              onClick={() => historyDialog.current?.showModal()}>
+              <PanelLeft size={16} /> History
+            </button>
+            <button className={ui.diagnostics} title="Engine diagnostics" aria-label="Engine diagnostics"
+              aria-pressed={tab === "models"} onClick={() => switchTab("models")}><Activity size={19}/></button>
+          </div>
         </div>
       </header>
-      <main className={ui.main}>
+      <div className={ui.workspace} data-history={historyOpen}>
+        {historyOpen && (
+          <aside className={ui.historyRail}>
+            <HistorySidebar {...sidebarProps} close={() => {
+              setHistoryOpen(false);
+              historyToggle.current?.focus();
+            }} />
+          </aside>
+        )}
+        <main className={ui.main}>
             {tab === "avatar" && !chatId && <CompanionPicker onChat={setChatId} />}
             {tab === "avatar" && chatId && (
-              <AvatarTab initialAvatarId={chatId} onBack={() => setChatId("")}
+              <AvatarTab key={chatId} initialAvatarId={chatId} onBack={() => setChatId("")}
+                onHistoryChanged={refreshConversations}
                 localClones={localClones}
                 dgxClones={dgxClones}
                 dgxPresets={dgxPresets}
@@ -186,6 +255,8 @@ export default function StudioApp() {
             )}
             {tab === "report" && (
               <ReportTab
+                key={activeRun?.id}
+                run={activeRun}
                 runs={runs}
                 snapshot={snapshot}
                 profilesCount={profiles.length}
@@ -193,7 +264,11 @@ export default function StudioApp() {
               />
             )}
             {tab === "models" && <ModelsTab snapshot={snapshot} onRefresh={loadModels} />}
-      </main>
+        </main>
+      </div>
+      <dialog ref={historyDialog} className={ui.historyDrawer} aria-label="History">
+        <HistorySidebar {...sidebarProps} close={() => historyDialog.current?.close()} />
+      </dialog>
     </div>
   );
 }

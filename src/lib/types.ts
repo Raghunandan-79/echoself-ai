@@ -116,6 +116,13 @@ export interface AvatarMessage {
   createdAt: string;
 }
 
+export interface AvatarConversationSummary {
+  avatarId: string;
+  name: string;
+  title: string;
+  updatedAt: string;
+}
+
 export interface DgxVoiceClone {
   voice_id: string;
   name: string;

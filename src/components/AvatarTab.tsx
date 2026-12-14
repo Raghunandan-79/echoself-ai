@@ -67,6 +67,7 @@ interface CallSessionResult {
 }
 
 interface AvatarTabProps {
+  onHistoryChanged?: () => void;
   onBack?: () => void;
   callOnly?: boolean;
   initialAvatarId?: string;
@@ -78,6 +79,7 @@ interface AvatarTabProps {
 export default function AvatarTab({
   localClones,
   onBack,
+  onHistoryChanged,
   callOnly = false,
   initialAvatarId = "",
 }: AvatarTabProps) {
@@ -202,8 +204,9 @@ export default function AvatarTab({
     if (res.ok) {
       const data = (await res.json()) as { messages?: AvatarMessage[] };
       setMessages(data.messages || []);
+      onHistoryChanged?.();
     }
-  }, []);
+  }, [onHistoryChanged]);
 
   useEffect(() => {
     void loadAvatars().catch(() => setVisionCamErr("Could not load avatars. Refresh to try again."));
@@ -1820,11 +1823,14 @@ export default function AvatarTab({
                   <button
                     type="button"
                     onClick={async () => {
-                      await fetch(
+                      const response = await fetch(
                         `/api/avatar/conversations?avatarId=${encodeURIComponent(activeAvatar.id)}`,
                         { method: "DELETE" },
                       );
-                      setMessages([]);
+                      if (response.ok) {
+                        setMessages([]);
+                        onHistoryChanged?.();
+                      }
                     }}
                     className="text-[11px] text-slate-500 hover:text-slate-300"
                   >

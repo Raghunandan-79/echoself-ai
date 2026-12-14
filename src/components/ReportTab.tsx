@@ -3,19 +3,26 @@
 import { Download, Trash2 } from "lucide-react";
 import type { StudioRun } from "@/lib/types";
 import { GlassCard } from "./FlashlightCard";
+import { useState } from "react";
+import { runKind } from "./HistorySidebar";
 import type { ModelsSnapshot } from "./ModelsTab";
 
 export default function ReportTab({
+  run,
   runs,
   snapshot,
   profilesCount,
   onDeleteRun,
 }: {
+  run?: StudioRun;
   runs: StudioRun[];
   snapshot: ModelsSnapshot | null;
   profilesCount: number;
-  onDeleteRun: (id: string) => void;
+  onDeleteRun: (id: string) => Promise<void>;
 }) {
+  const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState("");
+
   const downloadSummary = () => {
     const lines = [
       "# EchoSelf Studio — Activity Summary",
@@ -40,87 +47,61 @@ export default function ReportTab({
     URL.revokeObjectURL(url);
   };
 
+  async function remove() {
+    if (!run || removing) return;
+    setRemoving(true);
+    setError("");
+    try {
+      await onDeleteRun(run.id);
+    } catch {
+      setError("Could not remove this entry. Try again.");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow text-emerald-400/90">Creations Archive</p>
-          <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">History</h2>
-          <p className="mt-1.5 text-sm text-slate-400">
-            Replay past voiceovers, download audio clips, or review generated scripts.
-          </p>
-        </div>
-        {runs.length > 0 && (
-          <button
-            type="button"
-            onClick={downloadSummary}
-            className="flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.04] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-white/[0.08]"
-          >
-            <Download className="h-3.5 w-3.5" /> Export Log
+    <section className="mx-auto max-w-3xl space-y-5" aria-label="Creation details">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <p className="text-sm font-medium text-emerald-300">Creations</p>
+        {!!runs.length && (
+          <button type="button" onClick={downloadSummary}
+            className="flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200 hover:bg-white/10">
+            <Download size={15} /> Export log
           </button>
         )}
       </div>
 
-      {runs.length === 0 ? (
-        <GlassCard className="p-12 text-center text-sm text-slate-400">
-          No creations yet. Head to <strong>Voiceover Studio</strong> or{" "}
-          <strong>Script Lab</strong> to generate your first piece.
+      {run ? (
+        <GlassCard className="p-5 sm:p-7">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-xs text-slate-400">
+                {runKind(run.mode)} · {new Date(run.createdAt).toLocaleString()}
+              </p>
+              <h1 className="mt-3 wrap-anywhere text-xl font-semibold leading-snug text-white sm:text-2xl">
+                {run.prompt.trim() || runKind(run.mode)}
+              </h1>
+              {run.dgxVoiceLabel && <p className="mt-2 text-sm text-slate-400">{run.dgxVoiceLabel}</p>}
+            </div>
+            <button type="button" onClick={() => void remove()} disabled={removing} aria-label="Remove creation"
+              title="Remove creation" className="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300">
+              <Trash2 size={17} />
+            </button>
+          </div>
+          {error && <p className="mt-3 text-sm text-rose-300" role="alert">{error}</p>}
+          {run.generatedScript && <p className="mt-5 whitespace-pre-wrap text-sm leading-relaxed text-slate-200">{run.generatedScript}</p>}
+          {run.synthesizedAudioUrl && (
+            <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-white/10 pt-5">
+              <audio controls preload="none" src={run.synthesizedAudioUrl} className="w-full max-w-sm" />
+              <a href={run.synthesizedAudioUrl} download
+                className="flex items-center gap-2 rounded-lg border border-white/15 px-3 py-2 text-xs text-white hover:bg-white/10">
+                <Download size={15} /> Save audio
+              </a>
+            </div>
+          )}
         </GlassCard>
-      ) : (
-        <div className="space-y-3">
-          {runs.map((r) => (
-            <GlassCard key={r.id} className="p-5">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium capitalize text-emerald-300">
-                      {r.mode === "director"
-                        ? "Voiceover"
-                        : r.mode === "avatar"
-                          ? "Avatar"
-                          : "Script Lab"}
-                    </span>
-                    {r.dgxVoiceLabel && (
-                      <span className="rounded-full bg-white/[0.07] px-2.5 py-0.5 text-[11px] text-slate-300">
-                        {r.dgxVoiceLabel}
-                      </span>
-                    )}
-                    <span className="text-slate-500">
-                      {new Date(r.createdAt).toLocaleString()}
-                    </span>
-                  </div>
-                  <p className="text-sm font-semibold text-white">{r.prompt}</p>
-                  {r.generatedScript && (
-                    <p className="text-xs leading-relaxed text-slate-300">{r.generatedScript}</p>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onDeleteRun(r.id)}
-                  title="Remove from history"
-                  className="rounded-full p-2 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-
-              {r.synthesizedAudioUrl && (
-                <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.06] bg-black/25 p-2.5">
-                  <audio controls src={r.synthesizedAudioUrl} className="h-8 flex-1" />
-                  <a
-                    href={r.synthesizedAudioUrl}
-                    download
-                    className="flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] text-white hover:bg-white/20"
-                  >
-                    <Download className="h-3 w-3" /> Save
-                  </a>
-                </div>
-              )}
-            </GlassCard>
-          ))}
-        </div>
-      )}
-    </div>
+      ) : <p className="text-sm text-slate-400">Select a creation from History to open it.</p>}
+    </section>
   );
 }

@@ -18,6 +18,9 @@ class MouthFrames(unittest.TestCase):
                 x, y, *_ = mouth.PORTRAITS[name]
                 resting = mouth.portrait(name)[y-52:y+76, x-128:x+128]
                 np.testing.assert_array_equal(restored[0], resting)
+                # Speech must not bleed into an adjacent silent frame.
+                np.testing.assert_array_equal(restored[1], resting)
+                np.testing.assert_array_equal(restored[3], resting)
                 np.testing.assert_array_equal(restored[-1], resting)
                 self.assertFalse(np.array_equal(restored[2], resting))
 
