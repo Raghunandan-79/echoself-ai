@@ -10,24 +10,10 @@ import {
   retrieveRelevantMemories,
 } from "@/lib/avatar-store";
 import { getUploadsDir } from "@/lib/db";
-import { callDgxChat, type ChatContentPart, transcribeDgxStt } from "@/lib/dgx";
+import { callIssue, requestCallReply, spokenReply } from "@/lib/call-replies";
+import { asksForObjectLabel, localObjectReply } from "@/lib/call-vision";
+import { type ChatContentPart, transcribeDgxStt } from "@/lib/dgx";
 import { detectLocalObjects, transcribeLocalAudio, type YoloDetectedObject } from "@/lib/local-engine";
-
-function formatArticle(noun: string): string {
-  return /^[aeiou]/i.test(noun) ? `an ${noun}` : `a ${noun}`;
-}
-
-function buildFastYoloReply(held: YoloDetectedObject[], userAsk: string): string {
-  const top = held[0];
-  const confPct = Math.round(top.confidence * 100);
-  if (held.length >= 2 && held[1].confidence >= 0.42 && held[1].label !== top.label) {
-    return `You are holding ${formatArticle(top.label)}, and I also spot ${formatArticle(held[1].label)} in view.`;
-  }
-  if (/hand|holding|hold/i.test(userAsk)) {
-    return `You are holding ${formatArticle(top.label)}.`;
-  }
-  return `I see ${formatArticle(top.label)} right in front of the camera (${confPct}% confidence).`;
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -35,6 +21,7 @@ export async function POST(req: NextRequest) {
     let avatarId = "";
     let userText = "";
     let mode: "text_chat" | "voice_chat" = "text_chat";
+    let cloudVoice = false;
     let renderVideo = true;
     let hqEnhance = false;
     let sttLanguage = "en";
@@ -48,6 +35,7 @@ export async function POST(req: NextRequest) {
       mode = "voice_chat";
       const fd = await req.formData();
       avatarId = String(fd.get("avatarId") || "").trim();
+      cloudVoice = fd.get("cloudVoice") === "true";
       renderVideo = String(fd.get("renderVideo") || "true") !== "false";
       hqEnhance = String(fd.get("hqEnhance") || "false") === "true";
       sttLanguage = String(fd.get("language") || "en").trim();
@@ -95,6 +83,7 @@ export async function POST(req: NextRequest) {
       const body = (await req.json()) as {
         avatarId?: string;
         message?: string;
+        cloudVoice?: boolean;
         renderVideo?: boolean;
         hqEnhance?: boolean;
         cameraFrameDataUrl?: string;
@@ -103,6 +92,7 @@ export async function POST(req: NextRequest) {
       };
       avatarId = (body.avatarId || "").trim();
       userText = (body.message || "").trim();
+      cloudVoice = body.cloudVoice === true;
       renderVideo = body.renderVideo !== false;
       hqEnhance = Boolean(body.hqEnhance);
       cameraFrameDataUrl = (body.cameraFrameDataUrl || "").trim();
@@ -154,123 +144,97 @@ export async function POST(req: NextRequest) {
 
     const historyTurns = listAvatarMessages(avatar.id)
       .slice(proactiveCheck ? -6 : -7, proactiveCheck ? undefined : -1)
+      .filter(m => m.role !== "assistant" || !m.text.startsWith("The college AI server is temporarily offline"))
       .map((m) => ({
         role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant",
-        content: m.text,
+        content: m.role === "assistant" ? spokenReply(m.text) : m.text,
       }));
 
-    const hasCameraFrame = cameraFrameDataUrl.startsWith("data:image/");
+    // Keep visual follow-ups on the vision model, but skip image analysis for
+    // ordinary speech. Explicit text-chat image attachments always use vision.
+    const visualCue = /\b(see|look|watch|show\w*|holding|hold|held|wear\w*|hand\w*|face|appear\w*|camera|screen|room|background|behind|front|object\w*|identify|detect|recognize|read|written|visible|colo[u]?r|brand|logo|gesture|finger\w*|doing|this|that|these|those|picture|image|photo|here|count|how many|what about now)\b/i;
+    const visualFollowUp = /\b(it|its|they|them|now|again|and)\b/i.test(effectiveText) &&
+      historyTurns.some((turn) => turn.role === "user" && visualCue.test(turn.content));
+    const hasCameraFrame = cameraFrameDataUrl.startsWith("data:image/") &&
+      (mode !== "voice_chat" || proactiveCheck || visualCue.test(effectiveText) ||
+        visualFollowUp || sttLanguage !== "en" || /[^\x00-\x7F]/.test(effectiveText));
     let yoloObjects: YoloDetectedObject[] = [];
     let yoloHeld: YoloDetectedObject[] = [];
     let yoloLatencyMs: number | undefined;
 
-    if (hasCameraFrame) {
-      const yolo = await detectLocalObjects({
-        imageBase64: cameraFrameDataUrl,
-        confThreshold: 0.28,
-      });
-      if (yolo.ok) {
-        yoloObjects = yolo.objects;
-        yoloHeld = yolo.heldObjects;
-        yoloLatencyMs = yolo.latencyMs;
-      }
-    }
+    const targetModel = hasCameraFrame
+      ? process.env.DGX_VISION_MODEL || "qwen3-vl:8b-instruct"
+      : preferredModel || process.env.DGX_DEFAULT_MODEL || "llama3.1:8b";
 
-    const needsDetailOrText =
-      /\b(read|solve|answer|math|calculate|equation|text|written|word|brand|logo|model|company|color|explain|why|how|mean|meaning|count|many|say|written)\b/i.test(
-        effectiveText,
-      );
-    const isObjectIdentifyQuestion =
-      /\b(hand|holding|hold|object|objects|see|front of|showing|what is this|what's this|what is that|what's that|identify|detect|anything)\b/i.test(
-        effectiveText,
-      );
-
-    let replyText = "";
-    let modelUsed = preferredModel || "llama3.1:8b";
-    let llmLatencyMs = 0;
-
-    // Lightning-fast YOLOv8s path (<200ms) when identifying a clear foreground object without text/brand/math queries
-    if (
-      !proactiveCheck &&
-      hasCameraFrame &&
-      isObjectIdentifyQuestion &&
-      !needsDetailOrText &&
-      yoloHeld.length > 0 &&
-      yoloHeld[0].confidence >= 0.4
-    ) {
-      replyText = buildFastYoloReply(yoloHeld, effectiveText);
-      modelUsed = "yolov8s-onnx-local";
-      llmLatencyMs = yoloLatencyMs ?? 180;
-    } else {
-      const targetModel = hasCameraFrame
-        ? "qwen3-vl:8b-instruct"
-        : preferredModel || "llama3.1:8b";
-
-      const yoloSummary =
-        yoloObjects.length > 0
-          ? yoloObjects
-              .slice(0, 6)
-              .map((o) => `${o.label} (${Math.round(o.confidence * 100)}%)`)
-              .join(", ")
-          : "no high-confidence COCO objects detected";
-
-      const systemPrompt = [
-        `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
-        avatar.personalityPrompt,
-        "",
-        hasCameraFrame
-          ? [
-              "LIVE CAMERA VISION ACTIVE:",
-              `- Local YOLOv8s object detector saw: ${yoloSummary}.`,
-              "- Look directly at the attached live webcam frame together with those YOLOv8 detections.",
-              "- If YOLOv8 clearly detected a held object (e.g. cell phone, bottle, cup, book, mouse, remote), confirm it clearly and answer any extra detail requested (brand, text, color, math answer).",
-              "- If a question, equation, or text is visible, read it and give the exact correct answer right away.",
-              "- Keep replies concise and natural (1–2 crisp spoken sentences, plain text only).",
-            ].join("\n")
-          : "Be a warm, natural conversational assistant in 1–2 crisp sentences. Do NOT interview the user.",
-        "",
-        "MEMORY & STYLE RULES:",
-        "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
-        "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
-        "",
-        "Personal Memories:",
-        memoryContext,
-      ].join("\n");
-
-      const userContent: string | ChatContentPart[] = hasCameraFrame
+    const systemPrompt = [
+      `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
+      avatar.personalityPrompt,
+      "",
+      hasCameraFrame
         ? [
-            { type: "text", text: effectiveText },
-            { type: "image_url", image_url: { url: cameraFrameDataUrl } },
-          ]
-        : effectiveText;
+            "LIVE CAMERA VISION ACTIVE:",
+            "- Ground visual answers in the current webcam frame. The user may have changed objects since the last turn.",
+            "- For 'what am I holding', look for an object visibly in the person's hand and ignore objects on furniture or in the background.",
+            "- For questions about text, brands, or details, describe only what is legible or visible.",
+            "- If the item is unclear or out of frame, briefly ask the user to hold it closer or turn it toward the camera.",
+            "- Keep replies concise and natural (1–2 crisp spoken sentences, plain text only).",
+          ].join("\n")
+        : "Be a warm, natural conversational assistant in 1–2 crisp sentences. Do NOT interview the user.",
+      "",
+      "MEMORY & STYLE RULES:",
+      "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
+      "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
+      "",
+      "Personal Memories:",
+      memoryContext,
+    ].join("\n");
 
-      const llmRes = await callDgxChat({
-        model: targetModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...historyTurns,
-          { role: "user", content: userContent },
-        ],
-        temperature: hasCameraFrame ? 0.25 : 0.45,
-        maxTokens: hasCameraFrame ? 105 : 180,
-        timeoutMs: hasCameraFrame ? 25000 : 18000,
-      });
+    const userContent: string | ChatContentPart[] = hasCameraFrame
+      ? [
+          { type: "text", text: effectiveText },
+          { type: "image_url", image_url: { url: cameraFrameDataUrl } },
+        ]
+      : effectiveText;
 
-      if (!llmRes.ok || !llmRes.content) {
-        return NextResponse.json(
-          { ok: false, error: llmRes.error || "Conversational AI unavailable right now." },
-          { status: 502 },
-        );
+    const llmRes = await requestCallReply({
+      model: targetModel,
+      messages: [
+        { role: "system", content: systemPrompt },
+        ...historyTurns,
+        { role: "user", content: userContent },
+      ],
+      temperature: hasCameraFrame ? 0.25 : 0.45,
+      maxTokens: mode === "voice_chat" || proactiveCheck ? 85 : hasCameraFrame ? 105 : 180,
+      timeoutMs: hasCameraFrame ? 25000 : 18000,
+    }, hasCameraFrame);
+
+    let replyText = llmRes.ok ? spokenReply(llmRes.content) : "";
+    let modelUsed = llmRes.model;
+    const llmLatencyMs = llmRes.latencyMs;
+    if (!replyText) {
+      const issue = callIssue(llmRes.error);
+      console.warn("[avatar] %s: %s", modelUsed, issue);
+      if (proactiveCheck) return NextResponse.json({ ok: true, skipped: true });
+
+      if (hasCameraFrame && asksForObjectLabel(effectiveText)) {
+        const yolo = await detectLocalObjects({ imageBase64: cameraFrameDataUrl });
+        if (yolo.ok) {
+          yoloObjects = yolo.objects;
+          yoloHeld = yolo.heldObjects;
+          yoloLatencyMs = yolo.latencyMs;
+          replyText = localObjectReply(yoloHeld, effectiveText);
+          if (replyText) modelUsed = "yolov8s-onnx-local";
+        }
       }
-
-      replyText = llmRes.content.trim();
-      modelUsed = llmRes.model;
-      llmLatencyMs = llmRes.latencyMs;
+      if (!replyText) {
+        return NextResponse.json({ ok: false, callIssue: issue, modelUsed }, { status: 502 });
+      }
     }
 
     const media = await synthesizeAvatarSpeechAndVideo({
       avatar,
       text: replyText,
+      cloudVoice,
       renderVideo,
       hqEnhance,
     });
@@ -282,6 +246,7 @@ export async function POST(req: NextRequest) {
       mode,
       text: replyText,
       audioUrl: media.audioUrl,
+      speechCues: media.speechCues,
       videoUrl: media.videoUrl,
       memoriesUsed: relevantMemories.map((m) => m.title),
       ttsLatencyMs: media.ttsLatencyMs,
@@ -303,7 +268,7 @@ export async function POST(req: NextRequest) {
       ttsLatencyMs: media.ttsLatencyMs,
       lipSyncLatencyMs: media.lipSyncLatencyMs,
       memoriesUsed: relevantMemories,
-      mediaWarning: media.ok ? undefined : media.error,
+      mediaWarning: media.ok ? undefined : media.audioUrl ? "Video unavailable" : "Use device speech",
     });
   } catch (err) {
     return NextResponse.json(

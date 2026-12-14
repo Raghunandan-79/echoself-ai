@@ -1,0 +1,104 @@
+import type { SpeechCue } from "./types";
+
+// Windows English viseme index -> aperture, lateral stretch, visible teeth.
+// Negative stretch rounds the lips. M/B/P and silence close them completely.
+const shapes: ReadonlyArray<readonly [number, number, number]> = [
+  [0, 0, 0], [.68, .16, .42], [.92, .06, .36], [.69, -.55, .2],
+  [.46, .36, .54], [.37, -.15, .34], [.28, .86, .78], [.25, -.95, .05],
+  [.47, -.8, .13], [.72, -.32, .23], [.49, -.36, .35], [.74, .35, .45],
+  [.38, .03, .28], [.31, -.35, .28], [.34, .27, .63], [.13, .67, .95],
+  [.19, -.43, .71], [.18, .28, .75], [.11, .26, 1], [.19, .37, .68],
+  [.36, .06, .32], [0, -.08, 0],
+];
+
+export function timedMouth(cues: SpeechCue[], ms: number) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cues[mid][0] <= ms) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!lo) return shapes[0];
+  const [start, duration, id] = cues[lo - 1];
+  const next = cues[lo];
+  const end = Math.min(start + duration, next?.[0] ?? Infinity);
+  if (ms >= end) return shapes[0];
+  const a = shapes[id] ?? shapes[0];
+  // Anticipate the next sound while preserving a distinct closed interval.
+  const windowMs = Math.min(id === 21 || id === 0 ? 14 : 45, duration * .42);
+  if (ms <= end - windowMs) return a;
+  const b = next && next[0] - end < 22 ? shapes[next[2]] ?? shapes[0] : shapes[0];
+  const u = 1 - (end - ms) / windowMs;
+  const t = u * u * (3 - 2 * u);
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] as const;
+}
+
+// For live streams and voices without timing metadata, measure actual audio.
+// A time-domain gate prevents FFT smoothing from keeping the lips open.
+export function acousticMouth(samples: Float32Array, spectrum: Uint8Array, sampleRate: number) {
+  let power = 0;
+  for (const x of samples) power += x * x;
+  const rms = Math.sqrt(power / samples.length);
+  if (rms < .006) return shapes[0];
+  const bin = sampleRate / (2 * spectrum.length);
+  const band = (from: number, to: number) => {
+    const first = Math.ceil(from / bin);
+    const last = Math.min(spectrum.length, Math.ceil(to / bin));
+    let sum = 0;
+    for (let i = first; i < last; i++) sum += spectrum[i] ** 2;
+    return Math.sqrt(sum / Math.max(1, last - first));
+  };
+  const low = band(90, 900);
+  const mid = band(900, 3000);
+  const high = band(3000, 8200);
+  const hiss = Math.max(0, Math.min(1, (high - low) / 65));
+  const open = Math.min(.86, Math.log1p((rms - .006) * 28) / 2.1) * (1 - .75 * hiss);
+  const spread = Math.max(-.75, Math.min(.8, (mid - low * .68) / 96 + hiss * .48));
+  return [open, spread, .44 + hiss * .5] as const;
+}
+
+export const easeTime = (seconds: number, tau: number) => 1 - Math.exp(-seconds / tau);
+
+// Browser speech gives word boundaries instead of PCM. Estimate the sounds
+// between boundaries and reset the estimate as each real word begins.
+export function estimateSpeech(text: string): SpeechCue[] {
+  const cues: SpeechCue[] = [];
+  let ms = 0;
+  for (const token of text.toLowerCase().match(/sh|ch|th|ee|oo|ou|[a-z]|[.,!?;: ]/g) ?? []) {
+    const id = /^[bmp]$/.test(token) ? 21 : /^[fv]$/.test(token) ? 18
+      : /^(oo|u|w)$/.test(token) ? 7 : /^(ou|o)$/.test(token) ? 8
+      : /^(ee|i|y)$/.test(token) ? 6 : token === "a" ? 2 : token === "e" ? 4
+      : /^(ch|sh)$/.test(token) ? 16 : /^[sz]$/.test(token) ? 15
+      : /^[.,!?;: ]$/.test(token) ? 0 : 19;
+    const duration = !id ? (token === " " ? 28 : 190) : id < 12 ? 94 : id === 21 ? 63 : 45;
+    cues.push([ms, duration, id]);
+    ms += duration;
+  }
+  return cues;
+}
+
+// Select a single exposure after smoothing the articulation controls.
+// The first eight poses are shared. Later indices refer to each portrait's bank.
+export function speechPose(companion: string, open: number, spread: number, teeth: number) {
+  if (open < .045) return 0;
+  const meera = companion === "meera";
+  if (spread < -.21 && teeth < .63) {
+    if (open < .33) return meera ? 12 : 14;
+    return open < .56 ? 2 : 7;
+  }
+  if (teeth > .63 || spread > .42) {
+    if (open < .15) return 4;
+    return open < .25 ? 5 : open < .39 ? 6 : 3;
+  }
+  if (open < .19) return 1;
+  if (open < .34) return meera ? 14 : 19;
+  if (open < .49) return meera ? 16 : 10;
+  if (open < .64) return meera ? 21 : 20;
+  if (open < .79) return meera ? 28 : 13;
+  return meera ? 17 : 8;
+}
+
+export function validSpeechSheet(width: number, height: number, count: number) {
+  return Number.isInteger(count) && count > 0 && count <= 500 &&
+    width === 16 * 256 && height === Math.ceil(count / 16) * 128;
+}

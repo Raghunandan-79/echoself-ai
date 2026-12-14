@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "EchoSelf Studio — Private AI Voice Cloning & Audio Creator",
   description:
-    "Clone voices privately on your laptop, generate natural speech, and craft studio-grade voiceovers.",
+    "Chat or video call with Meera and Kabir, manage voices and record voiceovers.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

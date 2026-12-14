@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getUploadsDir } from "./db";
+import { isPreset, presets } from "./avatar-presets";
 import type { AvatarMessage, AvatarProfile, PersonalMemory } from "./types";
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -28,7 +29,8 @@ function writeJsonArray<T>(filePath: string, items: T[]): void {
 
 // --- Avatars ---
 export function listAvatars(): AvatarProfile[] {
-  return readJsonArray<AvatarProfile>(AVATARS_FILE);
+  const saved = readJsonArray<AvatarProfile>(AVATARS_FILE);
+  return [...saved, ...presets.filter((p) => !saved.some((a) => a.id === p.id))];
 }
 
 export function getAvatar(id: string): AvatarProfile | undefined {
@@ -36,14 +38,15 @@ export function getAvatar(id: string): AvatarProfile | undefined {
 }
 
 export function saveAvatar(avatar: AvatarProfile): AvatarProfile {
-  const all = listAvatars().filter((a) => a.id !== avatar.id);
+  const all = readJsonArray<AvatarProfile>(AVATARS_FILE).filter((a) => a.id !== avatar.id);
   all.unshift(avatar);
   writeJsonArray(AVATARS_FILE, all);
   return avatar;
 }
 
 export function deleteAvatar(id: string): boolean {
-  const all = listAvatars();
+  if (isPreset(id)) return false;
+  const all = readJsonArray<AvatarProfile>(AVATARS_FILE);
   const target = all.find((a) => a.id === id);
   if (!target) return false;
 

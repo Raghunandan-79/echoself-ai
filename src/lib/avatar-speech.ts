@@ -4,19 +4,40 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { getUploadsDir } from "./db";
+import { isPreset } from "./avatar-presets";
 import { synthesizeDgxTts } from "./dgx";
 import { renderLocalLipSync, synthesizeLocalSpeech } from "./local-engine";
 import { getLocalClone } from "./local-voices";
-import type { AvatarProfile } from "./types";
+import type { AvatarProfile, SpeechCue } from "./types";
 
 const execFileAsync = promisify(execFile);
+
+// A process exit code or WAV header alone does not guarantee audible speech.
+export function playableWave(file: string): boolean {
+  try {
+    const data = fs.readFileSync(/*turbopackIgnore: true*/ file);
+    if (data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WAVE") return false;
+    for (let i = 12; i + 8 <= data.length;) {
+      const size = data.readUInt32LE(i + 4);
+      if (i + 8 + size > data.length) return false;
+      if (data.toString("ascii", i, i + 4) === "data") {
+        for (let j = i + 8; j + 1 < i + 8 + size; j += 2) {
+          if (Math.abs(data.readInt16LE(j)) > 48) return true;
+        }
+        return false;
+      }
+      i += 8 + size + (size % 2);
+    }
+  } catch { return false; }
+  return false;
+}
 
 async function synthesizeWindowsLocalVoice(params: {
   text: string;
   voiceId: string;
   speed: number;
   outputPath: string;
-}): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+}): Promise<{ ok: boolean; latencyMs: number; speechCues?: SpeechCue[]; error?: string }> {
   const started = Date.now();
   const winVoiceName =
     params.voiceId === "local_win_david" ? "Microsoft David Desktop" : "Microsoft Zira Desktop";
@@ -25,29 +46,41 @@ async function synthesizeWindowsLocalVoice(params: {
   const safeOut = params.outputPath.replace(/'/g, "''");
 
   const psScript = [
+    "$ErrorActionPreference = 'Stop';",
     "Add-Type -AssemblyName System.Speech;",
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;",
     `try { $s.SelectVoice('${winVoiceName}') } catch {};`,
     `$s.Rate = ${rate};`,
     `$s.SetOutputToWaveFile('${safeOut}');`,
     `$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Text}'));`,
-    "$s.Speak($txt);",
-    "$s.Dispose();",
+    // Queue native speech events in this same process. No second synthesis pass.
+    "try { Register-ObjectEvent -InputObject $s -EventName VisemeReached -SourceIdentifier lip -ErrorAction Stop | Out-Null } catch {};",
+    "try { $s.Speak($txt) } finally { $s.Dispose() };",
+    "foreach ($ev in @(Get-Event -SourceIdentifier lip -ErrorAction SilentlyContinue)) {",
+    "$v = $ev.SourceEventArgs;",
+    "Write-Output ('{0},{1},{2}' -f [int]$v.AudioPosition.TotalMilliseconds, [int]$v.Duration.TotalMilliseconds, [int]$v.Viseme);",
+    "};",
+    "exit 0;",
   ].join(" ");
 
   try {
-    await execFileAsync(
+    const { stdout } = await execFileAsync(
       "powershell",
-      ["-NoProfile", "-NonInteractive", "-Command", psScript],
-      { timeout: 15000, windowsHide: true },
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")],
+      { timeout: 6000, windowsHide: true },
     );
-    return { ok: fs.existsSync(params.outputPath), latencyMs: Date.now() - started };
-  } catch (err) {
-    return {
-      ok: false,
-      latencyMs: Date.now() - started,
-      error: err instanceof Error ? err.message : "Windows local speech synthesis failed",
-    };
+    const speechCues: SpeechCue[] = [];
+    for (const row of stdout.split(/\r?\n/)) {
+      if (!/^\d+,\d+,\d+$/.test(row)) continue;
+      const [start, duration, id] = row.split(",").map(Number);
+      if (duration > 0 && id <= 21) speechCues.push([start, duration, id]);
+    }
+    speechCues.sort((a, b) => a[0] - b[0]);
+    return { ok: playableWave(params.outputPath), latencyMs: Date.now() - started,
+      speechCues: speechCues.some((cue) => cue[2] !== 0) ? speechCues : undefined };
+  } catch {
+    // A timing-event error can occur after the WAV was successfully finalized.
+    return { ok: playableWave(params.outputPath), latencyMs: Date.now() - started };
   }
 }
 
@@ -57,9 +90,11 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
   speedOverride?: number;
   renderVideo?: boolean;
   hqEnhance?: boolean;
+  cloudVoice?: boolean;
 }): Promise<{
   ok: boolean;
   audioUrl?: string;
+  speechCues?: SpeechCue[];
   videoUrl?: string;
   ttsLatencyMs?: number;
   lipSyncLatencyMs?: number;
@@ -72,7 +107,9 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
   }
 
   const uploadsDir = getUploadsDir();
-  const voiceId = params.avatar.voiceId || "local_win_zira";
+  const voiceId = params.cloudVoice
+    ? (params.avatar.id === "preset_kabir" ? "am_michael" : "af_heart")
+    : params.avatar.voiceId || "local_win_zira";
   const isWinFastVoice = voiceId === "local_win_zira" || voiceId === "local_win_david";
   const isLocalVoice = voiceId.startsWith("local_");
   const audioExt = isLocalVoice ? "wav" : "mp3";
@@ -80,6 +117,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
   const audioPath = path.join(uploadsDir, audioFileName);
 
   let ttsLatencyMs = 0;
+  let speechCues: SpeechCue[] | undefined;
 
   if (isWinFastVoice) {
     const synth = await synthesizeWindowsLocalVoice({
@@ -89,6 +127,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
       outputPath: audioPath,
     });
     ttsLatencyMs = synth.latencyMs;
+    speechCues = synth.speechCues;
     if (!synth.ok) {
       return { ok: false, error: synth.error || "Fast laptop voice synthesis failed.", ttsLatencyMs };
     }
@@ -115,7 +154,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
       input: cleanText,
       voice: voiceId,
       backend: isIndic ? "indic" : undefined,
-      timeoutMs: 95000,
+      timeoutMs: params.cloudVoice ? 10000 : 95000,
     });
     ttsLatencyMs = tts.latencyMs;
     if (!tts.ok || !tts.audioBuffer) {
@@ -126,10 +165,11 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
 
   const audioUrl = `/api/uploads/${audioFileName}`;
   if (params.renderVideo === false) {
-    return { ok: true, audioUrl, ttsLatencyMs };
+    return { ok: true, audioUrl, speechCues, ttsLatencyMs };
   }
 
-  const photoPath = path.join(uploadsDir, path.basename(params.avatar.photoFileName));
+  const photoDir = isPreset(params.avatar.id) ? path.join(process.cwd(), "public", "avatars") : uploadsDir;
+  const photoPath = path.join(photoDir, path.basename(params.avatar.photoFileName));
   if (!fs.existsSync(/*turbopackIgnore: true*/ photoPath)) {
     return {
       ok: false,
@@ -164,6 +204,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
     ok: true,
     audioUrl,
     videoUrl: `/api/uploads/${videoFileName}`,
+    speechCues,
     ttsLatencyMs,
     lipSyncLatencyMs: lipSync.latencyMs,
     durationSecs: lipSync.durationSecs,

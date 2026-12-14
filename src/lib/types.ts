@@ -99,7 +99,10 @@ export interface PersonalMemory {
   createdAt: string;
 }
 
+export type SpeechCue = [startMs: number, durationMs: number, viseme: number];
+
 export interface AvatarMessage {
+  speechCues?: SpeechCue[];
   id: string;
   avatarId: string;
   role: "user" | "assistant";

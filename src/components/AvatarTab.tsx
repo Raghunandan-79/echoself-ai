@@ -5,7 +5,8 @@ import {
   Award,
   Box,
   Brain,
-  Camera,
+  ArrowLeft,
+  Video,
   ChevronDown,
   ChevronUp,
   Download,
@@ -18,26 +19,32 @@ import {
   PhoneCall,
   PhoneOff,
   Play,
-  Plus,
   Send,
-  Sparkles,
   Trash2,
-  Upload,
-  UserCheck,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { ThinkingOrb } from "thinking-orbs";
 import type {
   AvatarMessage,
+  SpeechCue,
   AvatarProfile,
   DgxVoiceClone,
   DgxVoicePreset,
   LocalVoiceClone,
   PersonalMemory,
 } from "@/lib/types";
-import { Avatar3DViewer } from "./Avatar3DViewer";
+import {
+  Avatar3DViewer,
+  inferAvatarExpression,
+  type AvatarExpressionMode,
+} from "./Avatar3DViewer";
 import { GlassCard } from "./FlashlightCard";
+import { portraitUrl } from "@/lib/avatar-presets";
+import { estimateSpeech } from "@/lib/speech-motion";
+import { speakOnDevice } from "@/lib/device-speech";
+import VisionRoom from "./VisionRoom";
+import Link from "next/link";
 
 type AvatarState = "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
 type InteractionMode = "prompt_lipsync" | "text_chat" | "voice_chat" | "live_call";
@@ -60,6 +67,9 @@ interface CallSessionResult {
 }
 
 interface AvatarTabProps {
+  onBack?: () => void;
+  callOnly?: boolean;
+  initialAvatarId?: string;
   localClones: LocalVoiceClone[];
   dgxClones: DgxVoiceClone[];
   dgxPresets: DgxVoicePreset[];
@@ -67,9 +77,19 @@ interface AvatarTabProps {
 
 export default function AvatarTab({
   localClones,
+  onBack,
+  callOnly = false,
+  initialAvatarId = "",
 }: AvatarTabProps) {
   const [avatars, setAvatars] = useState<AvatarProfile[]>([]);
-  const [activeAvatarId, setActiveAvatarId] = useState<string>("");
+  const [activeAvatarId, setActiveAvatarId] = useState(initialAvatarId);
+  const [cloudVoice, setCloudVoice] = useState(false);
+  const [usingDevice, setUsingDevice] = useState(false);
+  const cancelSpeech = useRef<(() => void) | null>(null);
+  const wordPulse = useRef({ at: -1000, cues: [] as SpeechCue[] });
+  const [turnText, setTurnText] = useState({ reply: "", user: "" });
+  const [connecting, setConnecting] = useState(false);
+  const visionSession = useRef<AbortController | null>(null);
   const [memories, setMemories] = useState<PersonalMemory[]>([]);
   const [messages, setMessages] = useState<AvatarMessage[]>([]);
 
@@ -80,8 +100,11 @@ export default function AvatarTab({
   const [speakVerbatim, setSpeakVerbatim] = useState(true);
   const [sttLanguage, setSttLanguage] = useState("en");
   const [stageView, setStageView] = useState<"video" | "3d">("3d");
+  const [videoReady, setVideoReady] = useState(false);
+  const [expressionMode, setExpressionMode] = useState<AvatarExpressionMode>("auto");
   const [hqEnhance, setHqEnhance] = useState(false);
   const [activeVideoUrl, setActiveVideoUrl] = useState<string>("");
+  const [speechCues, setSpeechCues] = useState<SpeechCue[]>();
   const [activeAudioUrl, setActiveAudioUrl] = useState<string>("");
   const [muted, setMuted] = useState(false);
   const [statusNote, setStatusNote] = useState("");
@@ -114,26 +137,6 @@ export default function AvatarTab({
   const recRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [cameraError, setCameraError] = useState("");
-  const camVideoRef = useRef<HTMLVideoElement | null>(null);
-  const camStreamRef = useRef<MediaStream | null>(null);
-
-  // Create Avatar modal/panel
-  const [showCreator, setShowCreator] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newVoiceId, setNewVoiceId] = useState("");
-  const [newPersonality, setNewPersonality] = useState(
-    "You are warm, articulate, concise, and helpful—reflecting my own speaking style and saved memories.",
-  );
-  const [newSpeed, setNewSpeed] = useState(1.0);
-  const [newPhoto, setNewPhoto] = useState<File | null>(null);
-  const [newPhotoPreview, setNewPhotoPreview] = useState("");
-  const [newExtras, setNewExtras] = useState<File[]>([]);
-  const [genSample, setGenSample] = useState(true);
-  const [creatingAvatar, setCreatingAvatar] = useState(false);
-  const [creatorError, setCreatorError] = useState("");
-
   // Memory creator
   const [memTitle, setMemTitle] = useState("");
   const [memContent, setMemContent] = useState("");
@@ -172,17 +175,15 @@ export default function AvatarTab({
 
   const loadAvatars = useCallback(async () => {
     const res = await fetch("/api/avatar", { cache: "no-store" });
-    if (res.ok) {
-      const data = (await res.json()) as { avatars?: AvatarProfile[] };
-      const list = data.avatars || [];
-      setAvatars(list);
-      if (list.length > 0) {
-        setActiveAvatarId((prev) => (prev && list.some((a) => a.id === prev) ? prev : list[0].id));
-        setActiveVideoUrl((prev) => prev || list[0].sampleVideoUrl || "");
-      } else {
-        setShowCreator(true);
-      }
+    if (!res.ok) throw new Error("Could not load companions");
+    const data = (await res.json()) as { avatars?: AvatarProfile[] };
+    const list = data.avatars || [];
+    setAvatars(list);
+    if (!list.length) {
+      setVisionCamErr("No companions available. Refresh to try again.");
+      return;
     }
+    setActiveAvatarId((prev) => list.some((a) => a.id === prev) ? prev : list[0].id);
   }, []);
 
   const loadMemories = useCallback(async () => {
@@ -205,24 +206,18 @@ export default function AvatarTab({
   }, []);
 
   useEffect(() => {
-    void loadAvatars();
+    void loadAvatars().catch(() => setVisionCamErr("Could not load avatars. Refresh to try again."));
+    if (callOnly) return;
     void loadMemories();
     // Pre-warm local Whisper STT sidecar in background so first voice turn has zero cold-start lag
     void fetch("/api/local-voice/clones", { cache: "no-store" }).catch(() => undefined);
-  }, [loadAvatars, loadMemories]);
+  }, [callOnly, loadAvatars, loadMemories]);
 
   useEffect(() => {
     if (activeAvatar?.id) {
-      void loadConversations(activeAvatar.id);
+      if (!callOnly) void loadConversations(activeAvatar.id);
     }
-  }, [activeAvatar?.id, loadConversations]);
-
-  useEffect(() => {
-    if (!newVoiceId) {
-      if (localClones.length > 0) setNewVoiceId(localClones[0].voice_id);
-      else setNewVoiceId("local_win_zira");
-    }
-  }, [localClones, newVoiceId]);
+  }, [activeAvatar?.id, loadConversations, callOnly]);
 
   useEffect(() => {
     if (!recording) {
@@ -235,6 +230,8 @@ export default function AvatarTab({
 
   // Interrupt current avatar playback cleanly
   const interruptSpeech = () => {
+    cancelSpeech.current?.();
+    setUsingDevice(false);
     if (videoRef.current) {
       videoRef.current.pause();
       videoRef.current.currentTime = 0;
@@ -243,7 +240,11 @@ export default function AvatarTab({
     setStatusNote("Interrupted — ready for your next turn");
   };
 
-  const playVideoUrl = (url: string, note = "", audioUrl?: string) => {
+  const playVideoUrl = (url: string, note = "", audioUrl?: string, cues?: SpeechCue[]) => {
+    cancelSpeech.current?.();
+    setUsingDevice(false);
+    setSpeechCues(cues);
+    setVideoReady(false);
     setActiveVideoUrl(url);
     if (audioUrl) {
       setActiveAudioUrl(audioUrl);
@@ -251,172 +252,80 @@ export default function AvatarTab({
       setActiveAudioUrl(url);
     }
     setAvatarState("SPEAKING");
-    setStatusNote(note || "Speaking with synchronized lip movement");
+    setStatusNote(note || "Speaking with EchoMimic neural lip sync");
+    if (callOnly) return;
     setTimeout(() => {
       if (videoRef.current) {
         videoRef.current.currentTime = 0;
         void videoRef.current.play().catch(() => {});
       }
-    }, 80);
+    }, 60);
   };
 
-  // --- Live Camera Capture helpers ---
-  const stopCamera = useCallback(() => {
-    if (camStreamRef.current) {
-      camStreamRef.current.getTracks().forEach((t) => t.stop());
-      camStreamRef.current = null;
-    }
-    if (camVideoRef.current) {
-      camVideoRef.current.srcObject = null;
-    }
-    setCameraOpen(false);
-  }, []);
-
-  const startCamera = async () => {
-    setCameraError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
-        audio: false,
-      });
-      camStreamRef.current = stream;
-      setCameraOpen(true);
-    } catch {
-      setCameraError("Camera access denied or no webcam detected.");
-    }
-  };
-
-  useEffect(() => {
-    if (cameraOpen && camVideoRef.current && camStreamRef.current) {
-      camVideoRef.current.srcObject = camStreamRef.current;
-      void camVideoRef.current.play().catch(() => {});
-    }
-  }, [cameraOpen]);
-
-  useEffect(() => {
-    return () => {
-      if (camStreamRef.current) {
-        camStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-    };
-  }, []);
-
-  const captureCameraPhoto = () => {
-    const vid = camVideoRef.current;
-    if (!vid || vid.videoWidth === 0) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = vid.videoWidth;
-    canvas.height = vid.videoHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    // Mirror horizontally to match preview orientation naturally
-    ctx.translate(canvas.width, 0);
-    ctx.scale(-1, 1);
-    ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) return;
-        const file = new File([blob], `camera_portrait_${Date.now()}.jpg`, { type: "image/jpeg" });
-        handlePhotoSelect(file);
-        stopCamera();
-      },
-      "image/jpeg",
-      0.94,
-    );
-  };
-
-  // --- Create Avatar ---
-  const handlePhotoSelect = (file: File | null) => {
-    setNewPhoto(file);
-    if (!file) {
-      setNewPhotoPreview("");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => setNewPhotoPreview(String(reader.result || ""));
-    reader.readAsDataURL(file);
-  };
-
-  const handleCreateAvatar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCreatorError("");
-    if (!newName.trim()) {
-      setCreatorError("Enter a name for your digital avatar.");
-      return;
-    }
-    if (!newPhoto) {
-      setCreatorError("Upload a clear front-facing photograph.");
-      return;
-    }
-
-    setCreatingAvatar(true);
-    try {
-      const fd = new FormData();
-      fd.set("name", newName.trim());
-      fd.set("photo", newPhoto);
-      for (const ex of newExtras) fd.append("extra_photos", ex);
-      fd.set("voiceId", newVoiceId || "local_win_zira");
-      const vLabel =
-        localClones.find((c) => c.voice_id === newVoiceId)?.name ||
-        (newVoiceId === "local_win_david"
-          ? "David — Fast Laptop Male"
-          : newVoiceId === "local_win_zira"
-            ? "Zira — Fast Laptop Female"
-            : newVoiceId);
-      fd.set("voiceLabel", vLabel);
-      fd.set("personalityPrompt", newPersonality.trim());
-      fd.set("speakingSpeed", String(newSpeed));
-      fd.set("generateSample", String(genSample));
-      fd.set("hqEnhance", String(hqEnhance));
-
-      const res = await fetch("/api/avatar", { method: "POST", body: fd });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        avatar?: AvatarProfile;
-      };
-      if (!res.ok || !json.ok || !json.avatar) {
-        throw new Error(json.error || "Could not create avatar");
-      }
-
-      setNewName("");
-      setNewPhoto(null);
-      setNewPhotoPreview("");
-      setNewExtras([]);
-      setShowCreator(false);
-      await loadAvatars();
-      setActiveAvatarId(json.avatar.id);
-      if (json.avatar.sampleVideoUrl) {
-        playVideoUrl(json.avatar.sampleVideoUrl, "Sample preview generated");
-      }
-    } catch (err) {
-      setCreatorError(err instanceof Error ? err.message : "Failed to create avatar");
-    } finally {
-      setCreatingAvatar(false);
-    }
-  };
-
-  const handleDeleteAvatar = async (id: string) => {
-    await fetch(`/api/avatar?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  const playDeviceReply = (text: string) => {
+    cancelSpeech.current?.();
+    wordPulse.current = { at: -1000, cues: [] as SpeechCue[] };
     setActiveVideoUrl("");
-    await loadAvatars();
+    setActiveAudioUrl("");
+    setSpeechCues(undefined);
+    setUsingDevice(true);
+    setAvatarState("SPEAKING");
+    setVisionCamErr("");
+    setErrorMsg("");
+    setStatusNote("Using device voice");
+    cancelSpeech.current = speakOnDevice(text, activeAvatar.name, (failed) => {
+      setAvatarState("IDLE");
+      setUsingDevice(false);
+      setStatusNote("Ready");
+      if (failed) {
+        const error = cloudVoice
+          ? "DGX and device speech are unavailable. Check your DGX connection or try Replay."
+          : "Device speech unavailable. Try Replay or select DGX voice before starting a call.";
+        setVisionCamErr(error);
+        setErrorMsg(error);
+      }
+    }, remaining => { wordPulse.current = { at: performance.now(), cues: estimateSpeech(remaining) }; });
+  };
+
+  const playTurn = (reply: AvatarMessage, user: string) => {
+    setTurnText({ reply: reply.text, user });
+    setVisionCamErr("");
+    if (reply.audioUrl || reply.videoUrl) {
+      playVideoUrl(reply.videoUrl || "", "Speaking", reply.audioUrl, reply.speechCues);
+    } else {
+      playDeviceReply(reply.text);
+    }
+    if (!callOnly) void loadConversations(activeAvatar.id);
   };
 
   const captureVisionFrameDataUrl = (): string => {
     const v = visionVideoRef.current;
-    if (!visionStreamRef.current || !v || v.videoWidth === 0) return "";
-    const maxW = 448;
-    const scale = Math.min(1, maxW / v.videoWidth);
+    if (!visionStreamRef.current || !v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return "";
+    const scale = Math.min(1, 960 / Math.max(v.videoWidth, v.videoHeight));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(64, Math.round(v.videoWidth * scale));
     canvas.height = Math.max(64, Math.round(v.videoHeight * scale));
     const ctx = canvas.getContext("2d");
     if (!ctx) return "";
     ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", 0.72);
+    return canvas.toDataURL("image/jpeg", 0.88);
   };
 
   const stopVisionCall = useCallback(() => {
+    cancelSpeech.current?.();
+    setUsingDevice(false);
+    visionSession.current?.abort();
+    visionSession.current = null;
+    setConnecting(false);
+    visionStreamRef.current?.getTracks().forEach((track) => track.stop());
+    visionStreamRef.current = null;
+    if (visionVideoRef.current) visionVideoRef.current.srcObject = null;
+    setVisionCamOn(false);
+    if (visionCallActiveRef.current) {
+      videoRef.current?.pause();
+      setActiveVideoUrl("");
+      setActiveAudioUrl("");
+    }
     visionCallActiveRef.current = false;
     visionCallBusyRef.current = false;
     setVisionCallActive(false);
@@ -450,15 +359,11 @@ export default function AvatarTab({
     setVisionCamErr("");
     if (visionCamOn) {
       stopVisionCall();
-      visionStreamRef.current?.getTracks().forEach((t) => t.stop());
-      visionStreamRef.current = null;
-      if (visionVideoRef.current) visionVideoRef.current.srcObject = null;
-      setVisionCamOn(false);
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: "user" },
         audio: false,
       });
       visionStreamRef.current = stream;
@@ -469,21 +374,29 @@ export default function AvatarTab({
   };
 
   const startVisionCall = async () => {
-    if (!activeAvatar) return;
+    if (!activeAvatar || visionSession.current) return;
+    const session = new AbortController();
+    visionSession.current = session;
+    const { signal } = session;
+    setConnecting(true);
+    setStageView("3d");
+    setTurnText({ reply: "", user: "" });
     setVisionCamErr("");
     setErrorMsg("");
 
     try {
-      setStageView("3d");
       setInteractionMode("text_chat");
+      setAvatarState("IDLE");
+      setActiveAudioUrl("");
 
       // Open webcam if not already running
       let camStream = visionStreamRef.current;
       if (!camStream || camStream.getVideoTracks().every((t) => t.readyState === "ended")) {
         camStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+          video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: "user" },
           audio: false,
         });
+        if (signal.aborted) return camStream.getTracks().forEach((track) => track.stop());
         visionStreamRef.current = camStream;
       }
       setVisionCamOn(true);
@@ -493,7 +406,14 @@ export default function AvatarTab({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false,
       });
+      if (signal.aborted) return micStream.getTracks().forEach((track) => track.stop());
       vadMicStreamRef.current = micStream;
+      for (const track of [...camStream.getTracks(), ...micStream.getTracks()]) {
+        track.addEventListener("ended", () => {
+          stopVisionCall();
+          setVisionCamErr("Camera or microphone disconnected. Reconnect and start again.");
+        }, { signal });
+      }
 
       const AudioCtx =
         window.AudioContext ||
@@ -508,6 +428,7 @@ export default function AvatarTab({
       visionCallActiveRef.current = true;
       visionCallBusyRef.current = false;
       setVisionCallActive(true);
+      setConnecting(false);
       setVisionCallMuted(false);
       setStatusNote("Connected — Seeing and listening to you...");
 
@@ -522,7 +443,7 @@ export default function AvatarTab({
       let discardOnStop = false;
 
       const launchRecorder = () => {
-        if (!visionCallActiveRef.current || !vadMicStreamRef.current) return;
+        if (signal.aborted || !visionCallActiveRef.current || !vadMicStreamRef.current) return;
         if (vadRecRef.current && vadRecRef.current.state !== "inactive") return;
 
         const rec = new MediaRecorder(vadMicStreamRef.current);
@@ -537,17 +458,12 @@ export default function AvatarTab({
         };
 
         rec.onstop = async () => {
+          if (signal.aborted) return;
           vadRecRef.current = null;
           if (!visionCallActiveRef.current) return;
-          if (discardOnStop || chunks.length === 0) {
-            setTimeout(launchRecorder, 80);
-            return;
-          }
+          if (discardOnStop || visionCallMutedRef.current || chunks.length === 0) return;
           const blob = new Blob(chunks, { type: "audio/webm" });
-          if (blob.size < 900) {
-            setTimeout(launchRecorder, 80);
-            return;
-          }
+          if (blob.size < 900) return;
 
           visionCallBusyRef.current = true;
           setAvatarState("PROCESSING");
@@ -560,40 +476,50 @@ export default function AvatarTab({
             fd.set("language", sttLanguage);
             fd.set("renderVideo", "false");
             fd.set("ignoreEmptySpeech", "true");
+            fd.set("cloudVoice", String(cloudVoice));
             if (camFrame) fd.set("cameraFrameDataUrl", camFrame);
             fd.set("audio_file", new File([blob], "live_turn.webm", { type: "audio/webm" }));
 
-            const res = await fetch("/api/avatar/conversation", { method: "POST", body: fd });
+            const res = await fetch("/api/avatar/conversation", { method: "POST", body: fd, signal });
             const json = (await res.json()) as {
               ok?: boolean;
               emptySpeech?: boolean;
+              callIssue?: string;
+              userMessage?: AvatarMessage;
               assistantMessage?: AvatarMessage;
               ttsLatencyMs?: number;
+              lipSyncLatencyMs?: number;
             };
 
-            if (!visionCallActiveRef.current) return;
-            if (json.ok && !json.emptySpeech && json.assistantMessage?.audioUrl) {
+            if (signal.aborted || !visionCallActiveRef.current) return;
+            if (json.callIssue) {
+              setVisionCamErr(json.callIssue);
+              setAvatarState("IDLE");
+              setStatusNote("Listening");
+              return;
+            }
+            if (!res.ok || !json.ok || (!json.emptySpeech && !json.assistantMessage?.text)) {
+              throw new Error("Missing reply");
+            }
+            setVisionCamErr("");
+            if (!json.emptySpeech && json.assistantMessage) {
               lastActivityAt = performance.now();
-              // Play synthesized voice IMMEDIATELY for lowest perceived latency
-              playVideoUrl(
-                "",
-                `Connected — Speaking (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s TTS)...`,
-                json.assistantMessage.audioUrl,
-              );
-              void loadConversations(activeAvatar.id);
+              playTurn(json.assistantMessage, json.userMessage?.text || "");
             } else {
               setAvatarState("IDLE");
               setStatusNote("Connected — Seeing and listening to you...");
             }
           } catch {
-            if (visionCallActiveRef.current) {
+            if (!signal.aborted && visionCallActiveRef.current) {
+              setVisionCamErr("No reply received. Check the voice services and speak again.");
               setAvatarState("IDLE");
               setStatusNote("Connected — Listening again...");
             }
           } finally {
-            visionCallBusyRef.current = false;
-            lastActivityAt = performance.now();
-            setTimeout(launchRecorder, 140);
+            if (!signal.aborted) {
+              visionCallBusyRef.current = false;
+              lastActivityAt = performance.now();
+            }
           }
         };
 
@@ -623,13 +549,16 @@ export default function AvatarTab({
 
         if (busyOrSpeaking) {
           lastActivityAt = now;
-          if (vadRecRef.current && vadRecRef.current.state === "recording" && !heardSpeech) {
+          if (vadRecRef.current?.state === "recording") {
             discardOnStop = true;
             vadRecRef.current.stop();
           }
           return;
         }
 
+        // Resume capture only when the last turn and playback have finished.
+        if (!vadRecRef.current) launchRecorder();
+        if (vadRecRef.current?.state !== "recording") return;
         const thresh = Math.max(0.024, ambientFloor * 2.4);
         if (!heardSpeech) {
           ambientFloor = ambientFloor * 0.96 + Math.min(0.025, rms) * 0.04;
@@ -647,11 +576,11 @@ export default function AvatarTab({
           speechFrames = Math.max(0, speechFrames - 1);
         }
 
-        // End speech turn after 550ms pause or 9s max turn for fast live responsiveness
+        // End speech turn after 400ms pause or 9s max turn for fast live responsiveness
         if (
           heardSpeech &&
           vadRecRef.current?.state === "recording" &&
-          (now - lastSpeechAt > 550 || now - recStartAt > 9000)
+          (now - lastSpeechAt > 400 || now - recStartAt > 9000)
         ) {
           discardOnStop = false;
           vadRecRef.current.stop();
@@ -679,32 +608,35 @@ export default function AvatarTab({
             setStatusNote("Observing camera...");
             try {
               const res = await fetch("/api/avatar/conversation", {
+                signal,
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   avatarId: activeAvatar.id,
                   proactiveCheck: true,
+                  cloudVoice,
                   renderVideo: false,
                   cameraFrameDataUrl: camFrame,
                 }),
               });
               const json = (await res.json()) as { ok?: boolean; assistantMessage?: AvatarMessage };
-              if (visionCallActiveRef.current && json.ok && json.assistantMessage?.audioUrl) {
-                playVideoUrl("", "Connected — Commenting on camera...", json.assistantMessage.audioUrl);
-                void loadConversations(activeAvatar.id);
+              if (signal.aborted) return;
+              if (visionCallActiveRef.current && json.ok && json.assistantMessage?.text) {
+                playTurn(json.assistantMessage, "");
               } else if (visionCallActiveRef.current) {
                 setAvatarState("IDLE");
               }
             } catch {
-              if (visionCallActiveRef.current) setAvatarState("IDLE");
+              if (!signal.aborted && visionCallActiveRef.current) setAvatarState("IDLE");
             } finally {
-              visionCallBusyRef.current = false;
+              if (!signal.aborted) visionCallBusyRef.current = false;
               lastActivityAt = performance.now();
             }
           }
         }
       }, 60);
     } catch {
+      if (signal.aborted) return;
       stopVisionCall();
       setVisionCamErr("Camera and microphone permissions are needed for the live video call.");
     }
@@ -718,11 +650,14 @@ export default function AvatarTab({
   }, [visionCamOn, visionCallActive]);
 
   useEffect(() => {
-    return () => {
-      stopVisionCall();
-      visionStreamRef.current?.getTracks().forEach((t) => t.stop());
-    };
+    return stopVisionCall;
   }, [stopVisionCall]);
+
+  useEffect(() => {
+    vadMicStreamRef.current?.getAudioTracks().forEach((track) => {
+      track.enabled = !visionCallMuted;
+    });
+  }, [visionCallMuted, visionCallActive]);
 
   // --- Mode: Prompt Lip-Sync OR Text/Vision Chat ---
   const handleSendText = async (e?: React.FormEvent, overrideText?: string) => {
@@ -759,6 +694,7 @@ export default function AvatarTab({
           ok?: boolean;
           error?: string;
           audioUrl?: string;
+          speechCues?: SpeechCue[];
           videoUrl?: string;
           ttsLatencyMs?: number;
           lipSyncLatencyMs?: number;
@@ -766,13 +702,13 @@ export default function AvatarTab({
         if (!res.ok || !json.ok || (!json.videoUrl && !json.audioUrl)) {
           throw new Error(json.error || "Lip-sync generation failed");
         }
-        await loadConversations(activeAvatar.id);
+        void loadConversations(activeAvatar.id);
         playVideoUrl(
           json.videoUrl || "",
           wantVideo
             ? `Voice ${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s · Lip-sync ${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s`
             : `Voice ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s) · 3D Live Sync`,
-          json.audioUrl,
+          json.audioUrl, json.speechCues,
         );
       } else {
         const wantVideo = stageView === "video";
@@ -810,17 +746,17 @@ export default function AvatarTab({
         }
         if (!overrideText) setPromptInput("");
         setLastMemoriesUsed((json.memoriesUsed || []).map((m) => m.title));
-        await loadConversations(activeAvatar.id);
+        void loadConversations(activeAvatar.id);
         if (json.assistantMessage.videoUrl || json.assistantMessage.audioUrl) {
           playVideoUrl(
             json.assistantMessage.videoUrl || "",
             wantVideo
               ? `Reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`
               : `${json.sawCamera ? "Saw camera · " : ""}3D reply ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s voice)`,
-            json.assistantMessage.audioUrl,
+            json.assistantMessage.audioUrl, json.assistantMessage.speechCues,
           );
         } else {
-          setAvatarState("IDLE");
+          playDeviceReply(json.assistantMessage.text);
         }
       }
     } catch (err) {
@@ -892,17 +828,17 @@ export default function AvatarTab({
             throw new Error(json.error || "Voice conversation failed");
           }
           setLastMemoriesUsed((json.memoriesUsed || []).map((m) => m.title));
-          await loadConversations(activeAvatar.id);
+          void loadConversations(activeAvatar.id);
           if (json.assistantMessage.videoUrl || json.assistantMessage.audioUrl) {
             playVideoUrl(
               json.assistantMessage.videoUrl || "",
               wantVideo
                 ? `Voice reply synced (${((json.lipSyncLatencyMs || 0) / 1000).toFixed(1)}s render)`
                 : `${json.sawCamera ? "Saw camera · " : ""}3D reply ready (${((json.ttsLatencyMs || 0) / 1000).toFixed(1)}s voice)`,
-              json.assistantMessage.audioUrl,
+              json.assistantMessage.audioUrl, json.assistantMessage.speechCues,
             );
           } else {
-            setAvatarState("IDLE");
+            playDeviceReply(json.assistantMessage.text);
           }
         } catch (err) {
           setAvatarState("ERROR");
@@ -1007,12 +943,12 @@ export default function AvatarTab({
         setCallVoice("hm_omega");
       }
       setCallPrompt(
-        `${activeAvatar?.personalityPrompt || "You are a warm digital twin."} Personal memories to reference accurately (never invent memories): ${memBrief || "None saved yet"}. Keep every spoken answer to two short sentences. When the caller says goodbye, thank them and write [[END_CALL]].`,
+        `${activeAvatar?.personalityPrompt || "You are a warm AI companion."} Personal memories to reference accurately (never invent memories): ${memBrief || "None saved yet"}. Keep every spoken answer to two short sentences. When the caller says goodbye, thank them and write [[END_CALL]].`,
       );
       setCallFirstLine(
         `Hey! This is ${avName} speaking live. What would you like to talk about today?`,
       );
-      setCallSttHint(`Personal digital twin chat for ${avName}.`);
+      setCallSttHint(`Personal AI companion chat for ${avName}.`);
     } else if (preset === "hindi") {
       setCallScoring(false);
       setCallVoice("hi_divya");
@@ -1108,15 +1044,6 @@ export default function AvatarTab({
     try {
       // Automatically switch center stage to 3D Twin so live call drives real-time jaw/lip animation
       setStageView("3d");
-      if (!activeAvatar.landmarks) {
-        await fetch("/api/avatar", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: activeAvatar.id, refreshLandmarks: true }),
-        });
-        await loadAvatars();
-      }
-
       const isHindi = callVoice.startsWith("hi_");
       const isDogri = callVoice.startsWith("doi_");
       const sttConfig = isHindi
@@ -1259,301 +1186,55 @@ export default function AvatarTab({
             ? "border-rose-500/40 bg-rose-950/50 text-rose-300"
             : "border-white/[0.12] bg-black/50 text-slate-300";
 
+  if (callOnly) {
+    return (
+      <VisionRoom
+        avatar={activeAvatar}
+        camera={visionVideoRef}
+        turn={turnText}
+        devicePulse={usingDevice ? wordPulse : undefined}
+        cloudVoice={cloudVoice}
+        setCloudVoice={setCloudVoice}
+        replay={() => {
+          setVisionCamErr("");
+          if (activeAudioUrl) playVideoUrl("", "Replaying", activeAudioUrl, speechCues);
+          else playDeviceReply(turnText.reply);
+        }}
+        avatars={avatars}
+        selectAvatar={setActiveAvatarId}
+        active={visionCallActive}
+        connecting={connecting}
+        muted={visionCallMuted}
+        toggleMute={() => setVisionCallMuted((value) => !value)}
+        level={visionMicLevel}
+        error={visionCamErr}
+        state={avatarState}
+        status={statusNote}
+        audio={activeAudioUrl}
+        speechCues={speechCues}
+        start={startVisionCall}
+        stop={stopVisionCall}
+        finish={(failed) => {
+          setAvatarState("IDLE");
+          setStatusNote("");
+          if (failed && turnText.reply) playDeviceReply(turnText.reply);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {/* Header Row */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow text-emerald-400/90">Conversational Digital Twin</p>
-          <h2 className="display-title mt-1.5 text-3xl font-semibold text-white">Digital Avatar</h2>
-          <p className="mt-1.5 max-w-xl text-sm text-slate-400">
-            Upload your photo and speak any prompt—or have live memory-grounded conversations—in
-            synchronized lip-sync mode.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {avatars.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={() => {
-                setActiveAvatarId(a.id);
-                setActiveVideoUrl(a.sampleVideoUrl || "");
-                setAvatarState("IDLE");
-              }}
-              className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                activeAvatar?.id === a.id
-                  ? "border-emerald-400/50 bg-emerald-400/15 text-white"
-                  : "border-white/[0.08] bg-white/[0.03] text-slate-300 hover:text-white"
-              }`}
-            >
-              <img
-                src={`/api/uploads/${a.photoFileName}`}
-                alt={a.name}
-                className="h-5 w-5 rounded-full object-cover"
-              />
-              <span>{a.name}</span>
-            </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => setShowCreator((s) => !s)}
-            className="flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.06] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/[0.12]"
-          >
-            <Plus className="h-3.5 w-3.5" /> New Avatar
-          </button>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button className="flex min-h-11 items-center gap-2 text-sm text-slate-300 hover:text-white" onClick={onBack}>
+          <ArrowLeft size={17} /> All companions
+        </button>
+        {activeAvatar && !visionCallActive && (
+          <Link className="flex min-h-11 items-center gap-2 rounded-full bg-emerald-300 px-5 text-sm font-semibold text-slate-950 hover:bg-emerald-200"
+            href={`/call?avatar=${activeAvatar.id}`}><Video size={17} /> Video call with {activeAvatar.name}</Link>
+        )}
       </div>
-
-      {/* Avatar Creation Workflow */}
-      {showCreator && (
-        <GlassCard className="p-6">
-          <form onSubmit={handleCreateAvatar} className="space-y-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="eyebrow text-emerald-400">Avatar Setup</p>
-                <h3 className="mt-1 text-base font-semibold text-white">
-                  Create Your Photorealistic Twin
-                </h3>
-              </div>
-              {avatars.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowCreator(false)}
-                  className="text-xs text-slate-400 hover:text-white"
-                >
-                  Close
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
-              {/* Step 1: Photograph Upload or Live Camera Capture */}
-              <div className="space-y-3 md:col-span-5">
-                <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.14] bg-black/30 p-5 text-center">
-                  {cameraOpen ? (
-                    <div className="relative mb-3 w-full max-w-[260px] overflow-hidden rounded-2xl border border-emerald-400/40 bg-black">
-                      <video
-                        ref={camVideoRef}
-                        autoPlay
-                        playsInline
-                        muted
-                        className="aspect-[4/3] w-full scale-x-[-1] object-cover"
-                      />
-                      {/* Guided head-and-shoulders oval overlay */}
-                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="h-[72%] w-[48%] rounded-full border-2 border-dashed border-emerald-400/65 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
-                      </div>
-                      <p className="pointer-events-none absolute bottom-1.5 inset-x-0 text-[10px] font-medium text-emerald-200 drop-shadow">
-                        Center your face inside the oval
-                      </p>
-                    </div>
-                  ) : newPhotoPreview ? (
-                    <img
-                      src={newPhotoPreview}
-                      alt="Avatar preview"
-                      className="mb-3 h-40 w-40 rounded-2xl object-cover shadow-lg"
-                    />
-                  ) : (
-                    <div className="mb-3 flex h-24 w-24 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.03] text-slate-400">
-                      <UserCheck className="h-8 w-8" />
-                    </div>
-                  )}
-
-                  {cameraOpen ? (
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={captureCameraPhoto}
-                        className="flex items-center gap-1.5 rounded-full bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-300"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                        Capture Portrait
-                      </button>
-                      <button
-                        type="button"
-                        onClick={stopCamera}
-                        className="rounded-full border border-white/[0.15] px-3.5 py-2 text-xs text-slate-300 hover:text-white"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={startCamera}
-                        className="flex items-center gap-1.5 rounded-full bg-emerald-400/90 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-300"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                        Live Camera
-                      </button>
-                      <label className="flex cursor-pointer items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-slate-200">
-                        <Upload className="h-3.5 w-3.5" />
-                        {newPhoto ? "Change File" : "Upload Photo"}
-                        <input
-                          type="file"
-                          accept=".png,.jpg,.jpeg,.webp,image/*"
-                          onChange={(e) => handlePhotoSelect(e.target.files?.[0] || null)}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {cameraError && (
-                    <p className="mt-2 text-[11px] text-rose-400">{cameraError}</p>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const isMaleSel =
-                          newVoiceId === "local_win_david" ||
-                          /\b(david|raj|raghu|amay|deepak|rohit|karan|male)\b/i.test(
-                            localClones.find((c) => c.voice_id === newVoiceId)?.name || "",
-                          );
-                        const presetFile = isMaleSel
-                          ? "av_companion_male_front.jpg"
-                          : "av_companion_01_front.jpg";
-                        const resp = await fetch(`/api/uploads/${presetFile}`);
-                        if (resp.ok) {
-                          const blob = await resp.blob();
-                          handlePhotoSelect(
-                            new File([blob], presetFile, { type: "image/jpeg" }),
-                          );
-                          setGenSample(false);
-                          if (!newName.trim()) {
-                            setNewName(isMaleSel ? "Aarav Companion" : "Aria Companion");
-                          }
-                        }
-                      } catch {}
-                    }}
-                    className="mt-2.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-3 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/20"
-                  >
-                    Use Studio Companion Portrait (Matches Voice Gender)
-                  </button>
-
-                  <p className="mt-2 text-[11px] text-slate-400">
-                    Capture live camera, upload your own photo, or use the Studio Companion portrait.
-                  </p>
-
-                  <label className="mt-3 cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">
-                    + Add optional angle photos ({newExtras.length} selected)
-                    <input
-                      type="file"
-                      multiple
-                      accept=".png,.jpg,.jpeg,.webp,image/*"
-                      onChange={(e) => setNewExtras(Array.from(e.target.files || []))}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* Step 2: Identity, Voice & Personality */}
-              <div className="space-y-3.5 md:col-span-7">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Avatar Name
-                    </label>
-                    <input
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="e.g., Raghu Twin"
-                      className="w-full rounded-xl border border-white/[0.08] bg-black/35 px-3.5 py-2 text-sm text-white placeholder:text-slate-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Laptop Voice (Private / Offline)
-                    </label>
-                    <select
-                      value={newVoiceId}
-                      onChange={(e) => setNewVoiceId(e.target.value)}
-                      className="w-full rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2 text-xs text-white"
-                    >
-                      <optgroup label="Fast Built-in Laptop Voices (~0.5s)">
-                        <option value="local_win_zira">Zira — Fast Laptop Female (~0.5s)</option>
-                        <option value="local_win_david">David — Fast Laptop Male (~0.5s)</option>
-                      </optgroup>
-                      {localClones.length > 0 && (
-                        <optgroup label="My Cloned Laptop Voices (~35s CPU)">
-                          {localClones.map((c) => (
-                            <option key={c.voice_id} value={c.voice_id}>
-                              {c.name} (Private Clone · ~35s CPU)
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Personality &amp; Speaking Style
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={newPersonality}
-                    onChange={(e) => setNewPersonality(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.08] bg-black/35 px-3.5 py-2 text-xs text-white"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    <span>Speed ({newSpeed.toFixed(2)}x)</span>
-                    <input
-                      type="range"
-                      min={0.8}
-                      max={1.25}
-                      step={0.05}
-                      value={newSpeed}
-                      onChange={(e) => setNewSpeed(Number(e.target.value))}
-                      className="accent-emerald-400"
-                    />
-                  </label>
-
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={genSample}
-                      onChange={(e) => setGenSample(e.target.checked)}
-                    />
-                    Render talking preview clip
-                  </label>
-                </div>
-
-                {creatorError && <p className="text-xs text-rose-400">{creatorError}</p>}
-
-                <button
-                  type="submit"
-                  disabled={creatingAvatar}
-                  className="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-2.5 text-sm font-semibold text-slate-950 shadow-[0_8px_28px_rgba(52,211,153,0.25)] hover:brightness-110 disabled:opacity-50"
-                >
-                  {creatingAvatar ? (
-                    <>
-                      <ThinkingOrb state="shaping" size={20} theme="light" aria-hidden="true" />
-                      Building &amp; Rendering Sample...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      Approve &amp; Save Avatar
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </form>
-        </GlassCard>
-      )}
-
+      {!activeAvatar && <p role="status">{visionCamErr || "Loading companions..."}</p>}
       {/* Main Conversational Avatar Stage */}
       {activeAvatar && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -1581,38 +1262,18 @@ export default function AvatarTab({
                       const nextId = e.target.value;
                       const nextLabel =
                         e.target.options[e.target.selectedIndex]?.text || nextId;
-                      const isMaleVoice =
-                        nextId === "local_win_david" ||
-                        /\b(david|raj|raghu|amay|deepak|rohit|karan|male)\b/i.test(nextLabel);
-                      const isStudioFace =
-                        activeAvatar.photoFileName === "av_companion_01_front.jpg" ||
-                        activeAvatar.photoFileName === "av_companion_male_front.jpg";
-                      const targetPhoto = isStudioFace
-                        ? isMaleVoice
-                          ? "av_companion_male_front.jpg"
-                          : "av_companion_01_front.jpg"
-                        : undefined;
-                      const targetName =
-                        activeAvatar.id === "av_companion_01" || activeAvatar.id === "av_companion_male"
-                          ? isMaleVoice
-                            ? "Aarav Companion"
-                            : "Aria Companion"
-                          : undefined;
-
                       await fetch("/api/avatar", {
                         method: "PATCH",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
                           id: activeAvatar.id,
-                          name: targetName,
-                          photoFileName: targetPhoto,
                           voiceId: nextId,
                           voiceLabel: nextLabel,
                         }),
                       });
                       await loadAvatars();
                     }}
-                    title="Switch Voice (Auto-matches Male/Female Studio Avatar)"
+                    title="Choose speaking voice"
                     className="hidden max-w-[185px] truncate rounded-full border border-white/[0.1] bg-black/50 px-2.5 py-0.5 text-[11px] text-emerald-300 sm:block"
                   >
                     <optgroup label="Fast Laptop Voices (~0.5s)">
@@ -1674,6 +1335,7 @@ export default function AvatarTab({
                   <div className="glass-pill flex rounded-full border border-white/[0.08] p-0.5 text-[11px]">
                     <button
                       type="button"
+                      disabled={visionCallActive || connecting}
                       onClick={() => setStageView("video")}
                       className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
                         stageView === "video"
@@ -1681,20 +1343,12 @@ export default function AvatarTab({
                           : "text-slate-300 hover:text-white"
                       }`}
                     >
-                      <Film className="h-3 w-3" /> Video
+                      <Film className="h-3 w-3" /> Neural Sync
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
                         setStageView("3d");
-                        if (activeAvatar && !activeAvatar.landmarks) {
-                          await fetch("/api/avatar", {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ id: activeAvatar.id, refreshLandmarks: true }),
-                          });
-                          await loadAvatars();
-                        }
                       }}
                       className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
                         stageView === "3d"
@@ -1702,7 +1356,7 @@ export default function AvatarTab({
                           : "text-slate-300 hover:text-white"
                       }`}
                     >
-                      <Box className="h-3 w-3" /> Live Portrait
+                      <Box className="h-3 w-3" /> Live 3D
                     </button>
                   </div>
                   {avatarState === "SPEAKING" && (
@@ -1732,14 +1386,6 @@ export default function AvatarTab({
                       <Download className="h-3.5 w-3.5" />
                     </a>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteAvatar(activeAvatar.id)}
-                    title="Delete Avatar"
-                    className="rounded-full border border-white/[0.08] bg-white/[0.03] p-1.5 text-slate-500 hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               </div>
 
@@ -1772,28 +1418,31 @@ export default function AvatarTab({
                       </div>
                     </div>
 
-                    {/* Right Card: Animated 3D / Photo Avatar Responding Live */}
+                    {/* Right Card: EchoMimic Neural Sync Video + Live 3D Base */}
                     <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-2xl border border-white/[0.1] bg-black/60">
                       <Avatar3DViewer
-                        avatarName={activeAvatar.name}
-                        photoUrl={`/api/uploads/${activeAvatar.photoFileName}`}
+                        avatarName={activeAvatar.name} devicePulse={usingDevice ? wordPulse : undefined}
+                        photoUrl={portraitUrl(activeAvatar)}
                         landmarks={activeAvatar.landmarks}
-                        state={avatarState}
-                        expression={
-                          avatarState === "PROCESSING"
-                            ? "thinking"
-                            : avatarState === "LISTENING"
-                              ? "listening"
-                              : /\?\s*$/.test(messages[messages.length - 1]?.text || "")
-                                ? "curious"
-                                : "happy"
+                        state={stageView === "video" && avatarState === "SPEAKING" ? "IDLE" : avatarState}
+                        expression={inferAvatarExpression(
+                          visionCallActive && avatarState === "IDLE" ? "LISTENING" : avatarState,
+                          visionCallActive ? turnText.reply : messages.filter((m) => m.role === "assistant").slice(-1)[0]?.text,
+                          visionCallActive ? turnText.user : messages.filter((m) => m.role === "user").slice(-1)[0]?.text,
+                        )}
+                        expressionMode={expressionMode}
+                        onExpressionModeChange={setExpressionMode}
+                        speechCues={speechCues}
+                        audioUrl={
+                          stageView === "3d" && !liveCallStream && avatarState === "SPEAKING"
+                            ? activeAudioUrl || activeVideoUrl || null
+                            : null
                         }
-                        audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
-                        liveMediaStream={liveCallStream}
+                        liveMediaStream={stageView === "3d" ? liveCallStream : null}
                         muted={muted}
                         defaultStyle="photo3d"
                         onSpeakingChange={(speaking) => {
-                          if (liveCallStream) return;
+                          if (stageView !== "3d" || liveCallStream) return;
                           if (speaking) {
                             setAvatarState("SPEAKING");
                           } else if (avatarState === "SPEAKING") {
@@ -1806,6 +1455,30 @@ export default function AvatarTab({
                           }
                         }}
                       />
+                      {stageView === "video" && activeVideoUrl && avatarState === "SPEAKING" && (
+                        <video
+                          ref={videoRef}
+                          src={activeVideoUrl}
+                          poster={portraitUrl(activeAvatar)}
+                          autoPlay
+                          playsInline
+                          muted={muted}
+                          onCanPlay={() => setVideoReady(true)}
+                          onPlaying={() => setVideoReady(true)}
+                          onEnded={() => {
+                            setVideoReady(false);
+                            setAvatarState("IDLE");
+                            setStatusNote(
+                              visionCallActive
+                                ? "Connected — Seeing and listening to you..."
+                                : "Ready",
+                            );
+                          }}
+                          className={`absolute inset-0 z-10 h-full w-full object-cover object-[center_25%] transition-opacity duration-200 ${
+                            videoReady ? "opacity-100" : "opacity-0"
+                          }`}
+                        />
+                      )}
                       {avatarState === "PROCESSING" && (
                         <div className="glass-pill absolute inset-x-4 bottom-12 z-30 flex items-center justify-center gap-2 rounded-full border border-white/[0.12] px-3 py-1.5 text-[11px] text-white">
                           <ThinkingOrb state="shaping" size={20} theme="dark" aria-hidden="true" />
@@ -1863,58 +1536,55 @@ export default function AvatarTab({
                 </div>
               ) : (
                 <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-2xl border border-white/[0.08] bg-black/50">
-                  {stageView === "3d" ? (
-                    <Avatar3DViewer
-                      avatarName={activeAvatar.name}
-                      photoUrl={`/api/uploads/${activeAvatar.photoFileName}`}
-                      landmarks={activeAvatar.landmarks}
-                      state={avatarState}
-                      expression={
-                        avatarState === "PROCESSING"
-                          ? "thinking"
-                          : avatarState === "LISTENING"
-                            ? "listening"
-                            : /\?\s*$/.test(messages[messages.length - 1]?.text || "")
-                              ? "curious"
-                              : "happy"
+                  <Avatar3DViewer
+                    avatarName={activeAvatar.name} devicePulse={usingDevice ? wordPulse : undefined}
+                    photoUrl={portraitUrl(activeAvatar)}
+                    landmarks={activeAvatar.landmarks}
+                    state={stageView === "video" && avatarState === "SPEAKING" ? "IDLE" : avatarState}
+                    expression={inferAvatarExpression(
+                      avatarState,
+                      messages.filter((m) => m.role === "assistant").slice(-1)[0]?.text,
+                      messages.filter((m) => m.role === "user").slice(-1)[0]?.text,
+                    )}
+                    expressionMode={expressionMode}
+                    onExpressionModeChange={setExpressionMode}
+                    speechCues={speechCues}
+                    audioUrl={
+                      stageView === "3d" && !liveCallStream && avatarState === "SPEAKING"
+                        ? activeAudioUrl || activeVideoUrl || null
+                        : null
+                    }
+                    liveMediaStream={stageView === "3d" ? liveCallStream : null}
+                    muted={muted}
+                    defaultStyle="photo3d"
+                    onSpeakingChange={(speaking) => {
+                      if (stageView !== "3d" || liveCallStream) return;
+                      if (speaking) {
+                        setAvatarState("SPEAKING");
+                      } else if (avatarState === "SPEAKING") {
+                        setAvatarState("IDLE");
+                        setStatusNote("Ready");
                       }
-                      audioUrl={liveCallStream ? null : activeAudioUrl || activeVideoUrl || null}
-                      liveMediaStream={liveCallStream}
-                      muted={muted}
-                      defaultStyle="photo3d"
-                      onSpeakingChange={(speaking) => {
-                        if (liveCallStream) return;
-                        if (speaking) {
-                          setAvatarState("SPEAKING");
-                        } else if (avatarState === "SPEAKING") {
-                          setAvatarState("IDLE");
-                          setStatusNote("Ready");
-                        }
-                      }}
-                    />
-                  ) : activeVideoUrl && avatarState === "SPEAKING" ? (
+                    }}
+                  />
+
+                  {stageView === "video" && activeVideoUrl && avatarState === "SPEAKING" && (
                     <video
                       ref={videoRef}
                       src={activeVideoUrl}
+                      poster={portraitUrl(activeAvatar)}
                       autoPlay
                       playsInline
                       muted={muted}
+                      onCanPlay={() => setVideoReady(true)}
+                      onPlaying={() => setVideoReady(true)}
                       onEnded={() => {
+                        setVideoReady(false);
                         setAvatarState("IDLE");
                         setStatusNote("Ready");
                       }}
-                      className="h-full w-full object-contain"
-                    />
-                  ) : (
-                    <img
-                      src={`/api/uploads/${activeAvatar.photoFileName}`}
-                      alt={activeAvatar.name}
-                      className={`h-full w-full object-contain transition duration-700 ${
-                        avatarState === "LISTENING"
-                          ? "scale-[1.015] brightness-105"
-                          : avatarState === "PROCESSING"
-                            ? "opacity-75 blur-[1px]"
-                            : "scale-100"
+                      className={`absolute inset-0 z-10 h-full w-full object-cover object-[center_25%] transition-opacity duration-200 ${
+                        videoReady ? "opacity-100" : "opacity-0"
                       }`}
                     />
                   )}
@@ -1954,7 +1624,7 @@ export default function AvatarTab({
                   {stageView === "video" && activeVideoUrl && avatarState !== "SPEAKING" && avatarState !== "PROCESSING" && (
                     <button
                       type="button"
-                      onClick={() => playVideoUrl(activeVideoUrl, "Replaying last clip", activeAudioUrl)}
+                      onClick={() => playVideoUrl(activeVideoUrl, "Replaying last clip", activeAudioUrl, speechCues)}
                       className="glass-pill absolute bottom-4 right-4 flex items-center gap-1.5 rounded-full border border-white/[0.15] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-white/15"
                     >
                       <Play className="h-3 w-3 fill-current" /> Replay Video
@@ -2182,11 +1852,11 @@ export default function AvatarTab({
                         <span className="font-semibold uppercase tracking-wider">
                           {m.role === "user" ? "You" : activeAvatar.name}
                         </span>
-                        {(m.videoUrl || m.audioUrl) && (
+                        {(m.videoUrl || m.audioUrl || m.role === "assistant") && (
                           <button
                             type="button"
                             onClick={() =>
-                              playVideoUrl(m.videoUrl || "", "Replaying clip", m.audioUrl)
+                              m.videoUrl || m.audioUrl ? playVideoUrl(m.videoUrl || "", "Replaying clip", m.audioUrl, m.speechCues) : playDeviceReply(m.text)
                             }
                             className="flex items-center gap-1 text-emerald-300 hover:underline"
                           >

@@ -3,17 +3,188 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import type { AvatarLandmarks } from "@/lib/types";
+import { acousticMouth, easeTime, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
+import type { AvatarLandmarks, SpeechCue } from "@/lib/types";
 
 export type Avatar3DStyle = "photo3d" | "animated";
-export type AvatarExpression = "neutral" | "happy" | "curious" | "thinking" | "listening";
+export type AvatarExpression =
+  | "neutral"
+  | "warm"
+  | "happy"
+  | "curious"
+  | "thinking"
+  | "listening"
+  | "surprised"
+  | "empathetic";
+
+export type AvatarExpressionMode = "auto" | AvatarExpression;
+
+export const AVATAR_EXPRESSION_OPTIONS: { value: AvatarExpressionMode; label: string }[] = [
+  { value: "auto", label: "Auto (Natural)" },
+  { value: "happy", label: "Happy Smile" },
+  { value: "warm", label: "Warm & Friendly" },
+  { value: "curious", label: "Curious Tilt" },
+  { value: "surprised", label: "Surprised" },
+  { value: "thinking", label: "Thinking" },
+  { value: "listening", label: "Listening" },
+  { value: "empathetic", label: "Empathetic" },
+  { value: "neutral", label: "Neutral" },
+];
+
+export function inferAvatarExpression(
+  state: "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR",
+  assistantText?: string,
+  userText?: string,
+): AvatarExpression {
+  if (state === "PROCESSING") return "thinking";
+  if (state === "LISTENING") return "listening";
+  if (state === "INTERRUPTED") return "surprised";
+
+  const text = `${assistantText || ""} ${userText || ""}`.toLowerCase();
+  if (!text.trim()) return "warm";
+
+  if (/\b(sorry|sad|upset|anxious|frustrated|lonely|lost|grief|worried|struggling|disappointed|failed|tough|unfortunately|apologize|worry|concerned|miss|difficult)\b/.test(text)) {
+    return "empathetic";
+  }
+  if (/\b(wow|whoa|amazing|incredible|awesome|surprise|surprised|no way|spotted)\b/.test(text)) {
+    return "surprised";
+  }
+  if (/\b(congratulations|congrats|fantastic|excited|proud|delighted|celebrate|well done|won|passed)\b/.test(text)) {
+    return "happy";
+  }
+  if (/\?\s*$/.test((assistantText || "").trim()) || /\b(wonder|interesting|curious|hmm|let me see|why|how)\b/.test(text)) {
+    return "curious";
+  }
+  if (/\b(hello|hi|hey|welcome|great|happy|glad|love|nice|thanks|thank you|sure|wonderful|good)\b/.test(text)) {
+    return "happy";
+  }
+  return "warm";
+}
+
+interface ExpressionProfile {
+  smile: number;
+  cheekSquint: number;
+  browR: number;
+  browL: number;
+  eyeOpen: number;
+  jawBias: number;
+  headPitch: number;
+  headYaw: number;
+  headRoll: number;
+  browBeatGain: number;
+}
+
+const EXPRESSION_PROFILES: Record<AvatarExpression, ExpressionProfile> = {
+  neutral: {
+    smile: 0.0,
+    cheekSquint: 0.0,
+    browR: 0.0,
+    browL: 0.0,
+    eyeOpen: 0.0,
+    jawBias: 0.0,
+    headPitch: 0.0,
+    headYaw: 0.0,
+    headRoll: 0.0,
+    browBeatGain: 0.45,
+  },
+  warm: {
+    smile: 0.52,
+    cheekSquint: 0.35,
+    browR: 0.14,
+    browL: 0.14,
+    eyeOpen: 0.05,
+    jawBias: 0.02,
+    headPitch: 0.008,
+    headYaw: 0.0,
+    headRoll: 0.008,
+    browBeatGain: 0.62,
+  },
+  happy: {
+    smile: 1.0,
+    cheekSquint: 0.85,
+    browR: 0.34,
+    browL: 0.34,
+    eyeOpen: -0.08,
+    jawBias: 0.11,
+    headPitch: 0.016,
+    headYaw: 0.0,
+    headRoll: 0.015,
+    browBeatGain: 0.8,
+  },
+  curious: {
+    smile: 0.34,
+    cheekSquint: 0.12,
+    browR: 0.78,
+    browL: 0.18,
+    eyeOpen: 0.25,
+    jawBias: 0.03,
+    headPitch: 0.018,
+    headYaw: 0.045,
+    headRoll: 0.068,
+    browBeatGain: 0.75,
+  },
+  thinking: {
+    smile: -0.05,
+    cheekSquint: 0.0,
+    browR: 0.58,
+    browL: -0.32,
+    eyeOpen: -0.18,
+    jawBias: 0.0,
+    headPitch: -0.03,
+    headYaw: -0.055,
+    headRoll: 0.052,
+    browBeatGain: 0.3,
+  },
+  listening: {
+    smile: 0.46,
+    cheekSquint: 0.28,
+    browR: 0.32,
+    browL: 0.32,
+    eyeOpen: 0.12,
+    jawBias: 0.0,
+    headPitch: 0.02,
+    headYaw: 0.015,
+    headRoll: -0.018,
+    browBeatGain: 0.4,
+  },
+  surprised: {
+    smile: 0.18,
+    cheekSquint: 0.0,
+    browR: 1.05,
+    browL: 1.05,
+    eyeOpen: 0.65,
+    jawBias: 0.34,
+    headPitch: -0.035,
+    headYaw: 0.0,
+    headRoll: 0.012,
+    browBeatGain: 0.9,
+  },
+  empathetic: {
+    smile: -0.22,
+    cheekSquint: 0.08,
+    browR: 0.38,
+    browL: 0.38,
+    eyeOpen: -0.1,
+    jawBias: 0.0,
+    headPitch: 0.025,
+    headYaw: 0.02,
+    headRoll: -0.055,
+    browBeatGain: 0.45,
+  },
+};
 
 interface Avatar3DViewerProps {
+  devicePulse?: React.RefObject<{ at: number; cues: SpeechCue[] }>;
+  compact?: boolean;
+  onPlaybackError?: () => void;
   avatarName: string;
   photoUrl: string;
   landmarks?: AvatarLandmarks;
   state: "IDLE" | "LISTENING" | "PROCESSING" | "SPEAKING" | "INTERRUPTED" | "ERROR";
   expression?: AvatarExpression;
+  expressionMode?: AvatarExpressionMode;
+  onExpressionModeChange?: (mode: AvatarExpressionMode) => void;
+  speechCues?: SpeechCue[];
   audioUrl?: string | null;
   liveMediaStream?: MediaStream | null;
   muted?: boolean;
@@ -22,11 +193,17 @@ interface Avatar3DViewerProps {
 }
 
 export function Avatar3DViewer({
+  devicePulse,
+  compact = false,
+  onPlaybackError,
   avatarName,
   photoUrl,
   landmarks,
   state,
-  expression = "happy",
+  expression = "warm",
+  expressionMode = "auto",
+  onExpressionModeChange,
+  speechCues,
   audioUrl,
   liveMediaStream = null,
   muted = false,
@@ -40,6 +217,12 @@ export function Avatar3DViewer({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const headGroupRef = useRef<THREE.Group | null>(null);
+  const companion = /^\/avatars\/(kabir|meera)\.png$/.exec(photoUrl)?.[1];
+  const neural = useRef<{ texture: THREE.Texture; count: number } | null>(null);
+  const cuesRef = useRef(speechCues);
+  const pulseRef = useRef(devicePulse);
+  pulseRef.current = devicePulse;
+  cuesRef.current = speechCues;
   const stateRef = useRef(state);
   const exprRef = useRef<AvatarExpression>(expression);
   stateRef.current = state;
@@ -48,6 +231,14 @@ export function Avatar3DViewer({
   const [exportingGlb, setExportingGlb] = useState(false);
   const [glbNote, setGlbNote] = useState<string | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [staticPhoto, setStaticPhoto] = useState(false);
+  const [exprMenuOpen, setExprMenuOpen] = useState(false);
+  const [localExprMode, setLocalExprMode] = useState<AvatarExpressionMode>(expressionMode);
+  const activeExprMode = onExpressionModeChange ? expressionMode : localExprMode;
+  const resolvedExpr: AvatarExpression =
+    activeExprMode === "auto" ? expression : activeExprMode;
+  exprRef.current = resolvedExpr;
   const orbitRef = useRef({ targetYaw: 0, targetPitch: 0, dragging: false, lastX: 0, lastY: 0 });
 
   useEffect(() => {
@@ -68,9 +259,17 @@ export function Avatar3DViewer({
     const camera = new THREE.PerspectiveCamera(fov, viewAspect, 0.1, 50);
     camera.position.set(0, 0.06, 3.25);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
+    } catch {
+      setStaticPhoto(true);
+      return;
+    }
+    setStaticPhoto(false);
+    renderer.domElement.style.cssText = "width:100%;height:100%;object-fit:cover";
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
+    renderer.setSize(width, height, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -90,16 +289,35 @@ export function Avatar3DViewer({
     let photoMesh: THREE.Mesh | null = null;
     let basePos: Float32Array | null = null;
     let mouthLowerWeights: Float32Array | null = null;
-    let mouthUpperWeights: Float32Array | null = null;
     let mouthCornerWeights: Float32Array | null = null;
     let mouthCornerSide: Float32Array | null = null;
+    let cheekWeights: Float32Array | null = null;
     let browRightWeights: Float32Array | null = null;
     let browLeftWeights: Float32Array | null = null;
     let eyeWeights: Float32Array | null = null;
+    let lowerLidWeights: Float32Array | null = null;
+    let breathWeights: Float32Array | null = null;
     let faceHeightWorld = 1.0;
 
+    const mouthUniforms = {
+      uMouthCenter: { value: new THREE.Vector2() },
+      uSheet: { value: null as THREE.Texture | null },
+      uGrid: { value: new THREE.Vector2(8, 1) },
+      uFrame: { value: 0 },
+      uBlend: { value: 0 },
+    };
     const loader = new THREE.TextureLoader();
     loader.setCrossOrigin("anonymous");
+    let fallback: THREE.Texture | undefined;
+    if (companion) {
+      loader.load(`/avatars/${companion}-native.png`, (texture) => {
+        if (disposed) return texture.dispose();
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.minFilter = THREE.LinearFilter;
+        texture.generateMipmaps = false;
+        fallback = texture;
+      });
+    }
     loader.load(
       photoUrl,
       (texture) => {
@@ -153,14 +371,18 @@ export function Avatar3DViewer({
         const mx = (mrPt[0] + mlPt[0]) * 0.5;
         const my = (mrPt[1] + mlPt[1]) * 0.5;
         const mw = Math.max(0.06, Math.hypot(mlPt[0] - mrPt[0], mlPt[1] - mrPt[1]));
+        mouthUniforms.uMouthCenter.value.set(mx, 1.0 - my);
+
 
         mouthLowerWeights = new Float32Array(count);
-        mouthUpperWeights = new Float32Array(count);
         mouthCornerWeights = new Float32Array(count);
         mouthCornerSide = new Float32Array(count);
+        cheekWeights = new Float32Array(count);
         browRightWeights = new Float32Array(count);
         browLeftWeights = new Float32Array(count);
         eyeWeights = new Float32Array(count);
+        lowerLidWeights = new Float32Array(count);
+        breathWeights = new Float32Array(count);
 
         for (let i = 0; i < count; i++) {
           const u = uv.getX(i);
@@ -179,6 +401,7 @@ export function Avatar3DViewer({
             const bodyDrop = Math.min(1.0, (iy - (fcy + fry * 0.72)) / 0.42);
             const torsoArch = Math.max(0, 1.0 - Math.pow((u - fcx) / 0.52, 2));
             z += 0.14 * torsoArch * bodyDrop;
+            breathWeights[i] = torsoArch * bodyDrop;
           }
           const edgeFade = Math.min(u, 1 - u, v, 1 - v);
           if (edgeFade < 0.08) z *= edgeFade / 0.08;
@@ -195,48 +418,57 @@ export function Avatar3DViewer({
 
           pos.setZ(i, z);
 
-          // 1) Lower lip & chin jaw articulation
-          const dJaw = Math.hypot((u - mx) / (mw * 0.90), (iy - (my + mw * 0.25)) / (mw * 0.62));
-          if (dJaw < 1.0 && iy >= my - mw * 0.04) {
+          // The speech texture already articulates the lips. Only lower the chin.
+          const dJaw = Math.hypot((u - mx) / (mw * .86), (iy - (my + mw * .61)) / (mw * .42));
+          if (dJaw < 1.0) {
             mouthLowerWeights[i] = Math.pow(Math.cos((dJaw * Math.PI) / 2), 1.45);
-          }
-          // 2) Upper lip articulation
-          const dUp = Math.hypot((u - mx) / (mw * 0.68), (iy - (my - mw * 0.06)) / (mw * 0.20));
-          if (dUp < 1.0 && iy <= my + mw * 0.06) {
-            mouthUpperWeights[i] = Math.pow(Math.cos((dUp * Math.PI) / 2), 1.6);
           }
           // 3) Smile corner & cheek lift around mouthRight & mouthLeft
           for (const [cx, cy, sgn] of [
             [mrPt[0], mrPt[1], -1],
             [mlPt[0], mlPt[1], 1],
           ] as const) {
-            const dc = Math.hypot((u - cx) / (mw * 0.46), (iy - cy) / (mw * 0.36));
+            const dc = Math.hypot((u - cx) / (mw * 0.50), (iy - cy) / (mw * 0.40));
             if (dc < 1.0) {
-              const wCorner = Math.pow(Math.cos((dc * Math.PI) / 2), 1.5);
+              const wCorner = Math.pow(Math.cos((dc * Math.PI) / 2), 1.45);
               if (wCorner > mouthCornerWeights[i]) {
                 mouthCornerWeights[i] = wCorner;
                 mouthCornerSide[i] = sgn;
               }
             }
           }
-          // 4) Eyebrow expression weights above right & left eyes
+          // 4) Cheekbone Duchenne smile dome below each eye (away from nose bridge)
+          for (const [ex, ey] of [rxEye, lxEye]) {
+            const dCheek = Math.hypot(
+              (u - ex) / (frx * 0.30),
+              (iy - (ey + fry * 0.24)) / (fry * 0.22),
+            );
+            if (dCheek < 1.0) {
+              cheekWeights[i] = Math.max(cheekWeights[i], Math.pow(Math.cos((dCheek * Math.PI) / 2), 1.5));
+            }
+          }
+          // 5) Eyebrow expression weights above right & left eyes
           const brD = Math.hypot(
-            (u - rxEye[0]) / (frx * 0.28),
-            (iy - (rxEye[1] - fry * 0.21)) / (fry * 0.11),
+            (u - rxEye[0]) / (frx * 0.30),
+            (iy - (rxEye[1] - fry * 0.22)) / (fry * 0.13),
           );
           if (brD < 1.0) browRightWeights[i] = Math.cos((brD * Math.PI) / 2);
 
           const blD = Math.hypot(
-            (u - lxEye[0]) / (frx * 0.28),
-            (iy - (lxEye[1] - fry * 0.21)) / (fry * 0.11),
+            (u - lxEye[0]) / (frx * 0.30),
+            (iy - (lxEye[1] - fry * 0.22)) / (fry * 0.13),
           );
           if (blD < 1.0) browLeftWeights[i] = Math.cos((blD * Math.PI) / 2);
 
-          // 5) Upper eyelid blink weights
+          // 6) Upper & lower eyelid weights (blinks + surprise widen + happy Duchenne squint)
           for (const [ex, ey] of [rxEye, lxEye]) {
-            const db = Math.hypot((u - ex) / (frx * 0.19), (iy - (ey - fry * 0.03)) / (fry * 0.09));
+            const db = Math.hypot((u - ex) / (frx * 0.20), (iy - (ey - fry * 0.03)) / (fry * 0.10));
             if (db < 1.0 && iy <= ey + fry * 0.03) {
               eyeWeights[i] = Math.max(eyeWeights[i], Math.cos((db * Math.PI) / 2));
+            }
+            const dl = Math.hypot((u - ex) / (frx * 0.20), (iy - (ey + fry * 0.06)) / (fry * 0.08));
+            if (dl < 1.0 && iy >= ey - fry * 0.01) {
+              lowerLidWeights[i] = Math.max(lowerLidWeights[i], Math.cos((dl * Math.PI) / 2));
             }
           }
         }
@@ -250,6 +482,41 @@ export function Avatar3DViewer({
           metalness: 0.01,
           side: THREE.FrontSide,
         });
+        material.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, mouthUniforms);
+          shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
+uniform sampler2D uSheet;
+uniform vec2 uMouthCenter;
+uniform vec2 uGrid;
+uniform float uFrame;
+uniform float uBlend;
+vec3 speechTile(float index, vec2 uv) {
+  vec2 tile = vec2(mod(index, uGrid.x), uGrid.y - 1.0 - floor(index / uGrid.x));
+  vec2 p = (tile + clamp(uv, vec2(.012), vec2(.988))) / uGrid;
+  vec2 stepUV = 1.0 / (uGrid * vec2(256.0, 128.0));
+  vec3 center = texture2D(uSheet, p).rgb;
+  vec3 around = (texture2D(uSheet, p + vec2(stepUV.x, 0.0)).rgb
+               + texture2D(uSheet, p - vec2(stepUV.x, 0.0)).rgb
+               + texture2D(uSheet, p + vec2(0.0, stepUV.y)).rgb
+               + texture2D(uSheet, p - vec2(0.0, stepUV.y)).rgb) * .25;
+  // Compensate for bilinear filtering without bright outlines on teeth.
+  float detail = dot(center - around, vec3(.2126, .7152, .0722));
+  return clamp(center + clamp(detail * .65, -.035, .035), 0.0, 1.0);
+}`);
+          shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `
+#ifdef USE_MAP
+  vec4 portrait = texture2D(map, vMapUv);
+  vec2 px = (vMapUv - uMouthCenter) * 1254.0;
+  float radius = length(vec2(px.x / 124.0, px.y / (px.y > 0.0 ? 48.0 : 72.0)));
+  if (uBlend > .001 && radius < 1.0) {
+    vec2 uv = (px + vec2(128.0, 76.0)) / vec2(256.0, 128.0);
+    vec3 lips = speechTile(uFrame, uv);
+    portrait.rgb = mix(portrait.rgb, lips, uBlend * (1.0 - smoothstep(.72, 1.0, radius)));
+  }
+  diffuseColor *= portrait;
+#endif`);
+        };
+        material.customProgramCacheKey = () => "echoself_speech_tiles_v4";
         photoMesh = new THREE.Mesh(geom, material);
         rootGroup.add(photoMesh);
       },
@@ -257,15 +524,31 @@ export function Avatar3DViewer({
       () => {},
     );
 
-    const freqBuf = new Uint8Array(128);
+    const freqBuf = new Uint8Array(256);
+    const samples = new Float32Array(512);
+    let previousTime = 0;
+    let previousState = stateRef.current;
+    let listenAt = -10;
+    let accentAt = -10;
+    let previousExpression = exprRef.current;
+    let expressionAt = 0;
+    let smoothTeeth = 0;
     let smoothMouth = 0;
-    let smoothSmile = 0.2;
-    let smoothBrowR = 0;
-    let smoothBrowL = 0;
+    let smoothSpread = 0;
+    let smoothSmile = 0.45;
+    let smoothCheekSquint = 0.28;
+    let smoothBrowR = 0.12;
+    let smoothBrowL = 0.12;
+    let smoothEyeOpen = 0.04;
+    let smoothJawBias = 0;
+    let smoothExprPitch = 0;
+    let smoothExprYaw = 0;
+    let smoothExprRoll = 0;
+    let phraseEnergy = 0;
     const clockStart = performance.now();
 
     // Organic irregular single + double blink scheduler
-    let nextBlinkAt = 2.4;
+    let nextBlinkAt = 2.1;
     let blinkEndAt = -1;
     let doDoubleBlink = false;
 
@@ -276,23 +559,61 @@ export function Avatar3DViewer({
       const t = (performance.now() - clockStart) * 0.001;
       const curState = stateRef.current;
       const curExpr = exprRef.current;
+      const profile = EXPRESSION_PROFILES[curExpr] ?? EXPRESSION_PROFILES.warm;
 
-      let rawOpen = 0;
-      if (liveAnalyserRef.current) {
-        liveAnalyserRef.current.getByteFrequencyData(freqBuf);
-        let sum = 0;
-        for (let b = 2; b < 28; b++) sum += freqBuf[b];
-        rawOpen = Math.min(1.0, Math.pow(sum / (26 * 100), 1.15));
-      } else if (analyserRef.current && audioRef.current && !audioRef.current.paused && !audioRef.current.ended) {
-        analyserRef.current.getByteFrequencyData(freqBuf);
-        let sum = 0;
-        for (let b = 2; b < 28; b++) sum += freqBuf[b];
-        rawOpen = Math.min(1.0, Math.pow(sum / (26 * 115), 1.15));
-      } else if (curState === "SPEAKING") {
-        rawOpen = 0.25 + 0.25 * Math.abs(Math.sin(t * 9.5) * Math.cos(t * 4.2));
+      const dt = Math.min(.1, Math.max(.001, t - previousTime));
+      previousTime = t;
+      if (curExpr !== previousExpression) {
+        expressionAt = t;
+        previousExpression = curExpr;
       }
-
-      smoothMouth = smoothMouth * 0.60 + rawOpen * 0.40;
+      if (curState !== previousState) {
+        if (curState === "LISTENING") listenAt = t;
+        previousState = curState;
+      }
+      const audio = audioRef.current;
+      const live = liveAnalyserRef.current;
+      const playing = audio && !audio.paused && !audio.ended && audio.readyState >= 2;
+      const analyser = live || (playing ? analyserRef.current : null);
+      const cues = cuesRef.current;
+      let open = 0, spread = 0, teeth = 0;
+      if (!live && playing && cues?.length) {
+        // The playback clock follows buffering, playback speed and seeks.
+        [open, spread, teeth] = timedMouth(cues, audio.currentTime * 1000 + 16);
+      } else if (analyser) {
+        analyser.getFloatTimeDomainData(samples);
+        analyser.getByteFrequencyData(freqBuf);
+        [open, spread, teeth] = acousticMouth(samples, freqBuf, analyser.context.sampleRate);
+      } else if (pulseRef.current && curState === "SPEAKING") {
+        // Device speech exposes word boundaries but no PCM samples.
+        const word = pulseRef.current.current;
+        [open, spread, teeth] = timedMouth(word.cues, performance.now() - word.at);
+      }
+      smoothMouth += (open - smoothMouth) * easeTime(dt, open === 0 ? .012 : .027);
+      smoothSpread += (spread - smoothSpread) * easeTime(dt, .039);
+      smoothTeeth += (teeth - smoothTeeth) * easeTime(dt, .026);
+      phraseEnergy += (smoothMouth - phraseEnergy) * easeTime(dt, .18);
+      if (smoothMouth > .38 && smoothMouth - phraseEnergy > .18 && t - accentAt > .64) {
+        accentAt = t;
+      }
+      const accent = Math.exp(-Math.pow((t - accentAt - .10) / .12, 2));
+      const reaction = Math.exp(-Math.max(0, t - expressionAt - .28) / .52);
+      const clip = playing && !live ? neural.current : null;
+      const strength = mouthUniforms.uBlend;
+      if (clip) {
+        const frame = Math.min(clip.count - 1, audio!.currentTime * 25);
+        mouthUniforms.uSheet.value = clip.texture;
+        mouthUniforms.uGrid.value.set(16, Math.ceil(clip.count / 16));
+        mouthUniforms.uFrame.value = Math.floor(frame);
+        strength.value = 1;
+      } else if (fallback && companion) {
+        const pose = speechPose(companion, smoothMouth, smoothSpread, smoothTeeth);
+        mouthUniforms.uSheet.value = fallback;
+        mouthUniforms.uGrid.value.set(8, 4);
+        mouthUniforms.uFrame.value = pose;
+        strength.value = pose === 0 ? 0 : 1;
+      } else strength.value = 0;
+      const effOralOpen = smoothMouth * (1 + smoothJawBias * reaction * .3);
 
       // Natural organic blinking with occasional double-blinks
       if (t >= nextBlinkAt && blinkEndAt < t) {
@@ -302,7 +623,7 @@ export function Avatar3DViewer({
           nextBlinkAt = t + 0.28;
         } else {
           doDoubleBlink = false;
-          nextBlinkAt = t + 2.6 + Math.random() * 2.4;
+          nextBlinkAt = t + 2.5 + Math.random() * 2.4;
         }
       }
       let blinkVal = 0;
@@ -310,89 +631,103 @@ export function Avatar3DViewer({
         blinkVal = Math.sin(((blinkEndAt - t) / 0.16) * Math.PI);
       }
 
-      // Compute target natural facial expressions cleanly by state & emotion
-      let targetSmile = curExpr === "happy" ? 0.55 : curExpr === "curious" ? 0.25 : 0.18;
-      if (curState === "SPEAKING") {
-        targetSmile = Math.max(0.2, targetSmile * (1.0 - smoothMouth * 0.45));
-      } else if (curState === "PROCESSING") {
-        targetSmile = 0.10;
-      } else if (curState === "LISTENING") {
-        targetSmile = 0.42;
-      }
+      // Dynamic micro-expression life blended with active ExpressionProfile
+      const microSmileWave = Math.sin(t * 0.65) * 0.03;
+      const targetSmile =
+        curState === "SPEAKING"
+          ? profile.smile * (1.0 - smoothMouth * 0.32) + microSmileWave
+          : profile.smile + microSmileWave;
 
-      let targetBrowR = smoothMouth * 0.55 + Math.sin(t * 0.9) * 0.08;
-      let targetBrowL = smoothMouth * 0.55 + Math.sin(t * 0.9) * 0.08;
-      if (curState === "LISTENING") {
-        targetBrowR += 0.28;
-        targetBrowL += 0.28;
-      } else if (curState === "PROCESSING" || curExpr === "thinking") {
-        targetBrowR += 0.45;
-        targetBrowL -= 0.08;
-      } else if (curExpr === "curious") {
-        targetBrowR += 0.38;
-        targetBrowL += 0.22;
-      }
+      const targetCheekSquint =
+        curState === "SPEAKING"
+          ? profile.cheekSquint * (1.0 - smoothMouth * 0.28)
+          : profile.cheekSquint;
 
-      smoothSmile += (targetSmile - smoothSmile) * 0.07;
-      smoothBrowR += (targetBrowR - smoothBrowR) * 0.09;
-      smoothBrowL += (targetBrowL - smoothBrowL) * 0.09;
+      const browBeat = accent * profile.browBeatGain * .34 + Math.sin(t * 1.15) * .035;
+      const browStrength = .44 + .56 * reaction;
+      const targetBrowR = profile.browR * browStrength + browBeat;
+      const targetBrowL = profile.browL * browStrength + browBeat;
+
+      const faceFollow = easeTime(dt, .16);
+      const browFollow = easeTime(dt, .11);
+      const tiltFollow = easeTime(dt, .22);
+      smoothSmile += (targetSmile - smoothSmile) * faceFollow;
+      smoothCheekSquint += (targetCheekSquint - smoothCheekSquint) * faceFollow;
+      smoothBrowR += (targetBrowR - smoothBrowR) * browFollow;
+      smoothBrowL += (targetBrowL - smoothBrowL) * browFollow;
+      smoothEyeOpen += (profile.eyeOpen * browStrength - smoothEyeOpen) * browFollow;
+      smoothJawBias += (profile.jawBias - smoothJawBias) * faceFollow;
+      smoothExprPitch += (profile.headPitch - smoothExprPitch) * tiltFollow;
+      smoothExprYaw += (profile.headYaw - smoothExprYaw) * tiltFollow;
+      smoothExprRoll += (profile.headRoll - smoothExprRoll) * tiltFollow;
 
       if (
         photoMesh &&
         basePos &&
         mouthLowerWeights &&
-        mouthUpperWeights &&
         mouthCornerWeights &&
         mouthCornerSide &&
+        cheekWeights &&
         browRightWeights &&
         browLeftWeights &&
-        eyeWeights
+        eyeWeights &&
+        lowerLidWeights &&
+        breathWeights
       ) {
         const pos = photoMesh.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pos.array as Float32Array;
-        const jawDrop = smoothMouth * faceHeightWorld * 0.052;
-        const upperLift = smoothMouth * faceHeightWorld * 0.012;
-        const cornerLift = smoothSmile * faceHeightWorld * 0.014;
-        const browAmp = faceHeightWorld * 0.018;
-        const lidDrop = blinkVal * faceHeightWorld * 0.022;
+        const effJaw = effOralOpen;
+        const jawDrop = effJaw * faceHeightWorld * .021;
+        const cornerLift = smoothSmile * faceHeightWorld * .014 * (1 - strength.value);
+        const cheekLift = smoothCheekSquint * faceHeightWorld * 0.018;
+        const lowerLidLift = (smoothCheekSquint * .009 + blinkVal * .009) * faceHeightWorld;
+        const browAmp = faceHeightWorld * 0.034;
+        const lidDrop = blinkVal * faceHeightWorld * 0.030;
+        const eyeOpenLift = smoothEyeOpen * faceHeightWorld * 0.015;
+        const breathPulse = (Math.sin(t * 1.45) * 0.5 + 0.5) * faceHeightWorld * 0.011;
 
         for (let i = 0; i < pos.count; i++) {
           const i3 = i * 3;
           const mwLow = mouthLowerWeights[i];
-          const mwUp = mouthUpperWeights[i];
           const cw = mouthCornerWeights[i];
           const cSide = mouthCornerSide[i];
+          const chw = cheekWeights[i];
           const brw = browRightWeights[i];
           const blw = browLeftWeights[i];
           const ew = eyeWeights[i];
+          const llw = lowerLidWeights[i];
+          const bw = breathWeights[i];
 
-          arr[i3] = basePos[i3] + cw * cSide * cornerLift * 0.35;
+          arr[i3] = basePos[i3] + cw * cSide * cornerLift * .25;
           arr[i3 + 1] =
             basePos[i3 + 1] -
             mwLow * jawDrop +
-            mwUp * upperLift +
             cw * cornerLift +
+            chw * cheekLift +
             brw * smoothBrowR * browAmp +
             blw * smoothBrowL * browAmp -
-            ew * lidDrop;
-          arr[i3 + 2] = basePos[i3 + 2] - mwLow * jawDrop * 0.42;
+            ew * lidDrop +
+            ew * eyeOpenLift +
+            llw * lowerLidLift +
+            bw * breathPulse * 0.45;
+          arr[i3 + 2] =
+            basePos[i3 + 2] -
+            mwLow * jawDrop * 0.42 +
+            chw * cheekLift * 0.55 +
+            bw * breathPulse;
         }
         pos.needsUpdate = true;
       }
 
-      // Expressive video-call posture: subtle nod while listening, curious tilt while thinking, dynamic emphasis when speaking
-      const nodPhase = curState === "LISTENING" ? Math.max(0, Math.sin(t * 2.1)) * 0.024 : 0;
-      const thinkRoll = curState === "PROCESSING" ? 0.042 : Math.sin(t * 0.55) * 0.014;
-      const speakSway = curState === "SPEAKING" ? 1.55 : 0.9;
-      const idleYaw = Math.sin(t * 0.72) * 0.028 * speakSway;
-      const idlePitch =
-        Math.cos(t * 0.54) * 0.016 * speakSway +
-        nodPhase +
-        (curState === "SPEAKING" ? smoothMouth * 0.018 : 0);
-
-      rootGroup.rotation.y += (orbitRef.current.targetYaw + idleYaw - rootGroup.rotation.y) * 0.08;
-      rootGroup.rotation.x += (orbitRef.current.targetPitch + idlePitch - rootGroup.rotation.x) * 0.08;
-      rootGroup.rotation.z += (thinkRoll - rootGroup.rotation.z) * 0.07;
+      // A single acknowledgement on entering listening, then small speech-driven beats.
+      const nod = curState === "LISTENING" ? Math.exp(-Math.pow((t - listenAt - .38) / .17, 2)) : 0;
+      const yaw = smoothExprYaw + Math.sin(t * .68) * .012 + Math.sin(t * 1.12) * phraseEnergy * .028;
+      const pitch = smoothExprPitch + nod * .032 + accent * .023 + Math.cos(t * .55) * .007;
+      const roll = smoothExprRoll * .72 + Math.sin(t * .48) * .007;
+      const follow = easeTime(dt, .105);
+      rootGroup.rotation.y += (orbitRef.current.targetYaw + yaw - rootGroup.rotation.y) * follow;
+      rootGroup.rotation.x += (orbitRef.current.targetPitch + pitch - rootGroup.rotation.x) * follow;
+      rootGroup.rotation.z += (roll - rootGroup.rotation.z) * follow;
 
       renderer.render(scene, camera);
     };
@@ -404,7 +739,7 @@ export function Avatar3DViewer({
       const h = Math.max(260, container.clientHeight);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      renderer.setSize(w, h, false);
     };
     window.addEventListener("resize", handleResize);
 
@@ -418,32 +753,40 @@ export function Avatar3DViewer({
         mat.map?.dispose();
         mat.dispose();
       }
+      fallback?.dispose();
       renderer.dispose();
     };
-  }, [photoUrl, landmarks]);
+  }, [photoUrl, landmarks, companion]);
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !audioUrl) return;
-
-    audio.muted = muted;
+    setBlocked(false);
+    if (!audio || !audioUrl) {
+      audio?.pause();
+      return;
+    }
     audio.src = audioUrl;
 
-    if (!analyserRef.current) {
+    if (!analyserRef.current && !cuesRef.current?.length) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = audioCtxRef.current || new AudioCtx();
-        const src = ctx.createMediaElementSource(audio);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.55;
-        src.connect(analyser);
-        analyser.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        sourceNodeRef.current = src;
-        analyserRef.current = analyser;
+      if (AudioCtx && !audioCtxRef.current) {
+        const ctx = new AudioCtx();
+        // A suspended graph can swallow otherwise playable media.
+        if (ctx.state === "running") {
+          const src = ctx.createMediaElementSource(audio);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          analyser.smoothingTimeConstant = 0.22;
+          src.connect(analyser);
+          analyser.connect(ctx.destination);
+          audioCtxRef.current = ctx;
+          sourceNodeRef.current = src;
+          analyserRef.current = analyser;
+        } else {
+          void ctx.close();
+        }
       }
     }
 
@@ -451,8 +794,57 @@ export function Avatar3DViewer({
       audioCtxRef.current.resume().catch(() => undefined);
     }
 
-    audio.play().catch(() => undefined);
-  }, [audioUrl, muted]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const prepare = async () => {
+      const filename = audioUrl.split("/").pop();
+      if (!companion || !filename?.startsWith("av_audio_") || staticPhoto) return;
+      const query = new URLSearchParams({ companion, audio: filename });
+      const response = await fetch("/api/avatar/mouth?" + query, { signal });
+      const count = Number(response.headers.get("X-Frames"));
+      if (!response.ok || !count || signal.aborted) return;
+      const objectUrl = URL.createObjectURL(await response.blob());
+      try {
+        const texture = await new THREE.TextureLoader().loadAsync(objectUrl);
+        const sheet = texture.image as HTMLImageElement;
+        if (signal.aborted || !validSpeechSheet(sheet.naturalWidth, sheet.naturalHeight, count)) {
+          texture.dispose();
+          return;
+        }
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.minFilter = THREE.LinearFilter;
+        texture.generateMipmaps = false;
+        neural.current = { texture, count };
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    // Never block the call on a cold model. Join late frames at the audio clock.
+    const deadline = new Promise<void>(resolve => window.setTimeout(resolve, 480));
+    void Promise.race([prepare().catch(() => undefined), deadline]).then(() => {
+      if (signal.aborted) return;
+      void audio.play().then(() => {
+        if (!signal.aborted && audioCtxRef.current?.state === "suspended") setBlocked(true);
+      }).catch(() => {
+        if (!signal.aborted) setBlocked(true);
+      });
+    });
+    return () => {
+      controller.abort();
+      neural.current?.texture.dispose();
+      neural.current = null;
+    };
+  }, [audioUrl, companion, staticPhoto]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    return () => {
+      audio?.pause();
+      void audioCtxRef.current?.close();
+      audioCtxRef.current = null;
+      analyserRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const liveAudio = liveAudioRef.current;
@@ -479,7 +871,7 @@ export function Avatar3DViewer({
 
     const streamSrc = ctx.createMediaStreamSource(liveMediaStream);
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
+    analyser.fftSize = 512;
     analyser.smoothingTimeConstant = 0.45;
     streamSrc.connect(analyser);
     liveAnalyserRef.current = analyser;
@@ -536,6 +928,17 @@ export function Avatar3DViewer({
 
   return (
     <div className="group relative h-full w-full select-none">
+      {staticPhoto && <img src={photoUrl} alt={avatarName} className="absolute inset-0 size-full object-cover" />}
+      {blocked && audioUrl && (
+        <button className="absolute inset-0 z-30 m-auto h-fit w-fit rounded-full bg-black/80 px-4 py-2 text-white"
+          onClick={async () => {
+            try {
+              await audioCtxRef.current?.resume();
+              await audioRef.current?.play();
+              setBlocked(false);
+            } catch { onPlaybackError?.(); }
+          }}>Play reply</button>
+      )}
       <div
         ref={mountRef}
         onPointerDown={(e) => {
@@ -563,6 +966,12 @@ export function Avatar3DViewer({
 
       <audio
         ref={audioRef}
+        onError={() => {
+          setBlocked(false);
+          if (!audioUrl) return;
+          if (onPlaybackError) onPlaybackError();
+          else onSpeakingChange?.(false);
+        }}
         crossOrigin="anonymous"
         onPlay={() => {
           setAudioPlaying(true);
@@ -580,13 +989,59 @@ export function Avatar3DViewer({
       />
       <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Top Name Badge matching webcam tile */}
+      {!compact && <>
       <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 rounded-full bg-zinc-950/75 border border-white/10 px-2.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-md">
         <span className={`h-1.5 w-1.5 rounded-full ${audioPlaying || state === "SPEAKING" ? "animate-pulse bg-emerald-400" : "bg-slate-400"}`} />
         <span>{avatarName}</span>
       </div>
 
-      {/* Subtle hover-only 3D angle & Blender export controls */}
+      </>}
+      {/* Top-Right Interactive Expression Pill (Auto Context or Manual Expression Preview) */}
+      <div className="absolute top-2.5 right-2.5 z-20">
+        <button
+          type="button"
+          onClick={() => setExprMenuOpen((open) => !open)}
+          title="Switch avatar expression (Auto adapts naturally to conversation)"
+          className="flex items-center gap-1.5 rounded-full bg-zinc-950/75 border border-white/15 px-2.5 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-zinc-900 backdrop-blur-md transition cursor-pointer"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span className="capitalize">
+            {activeExprMode === "auto" ? `Auto · ${resolvedExpr}` : resolvedExpr}
+          </span>
+        </button>
+
+        {exprMenuOpen && (
+          <div className="absolute right-0 mt-1.5 max-h-[min(42vh,240px)] w-36 overflow-auto rounded-xl bg-zinc-950/95 border border-white/15 p-1 shadow-xl backdrop-blur-xl">
+            {AVATAR_EXPRESSION_OPTIONS.map((opt) => {
+              const selected = activeExprMode === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    if (onExpressionModeChange) {
+                      onExpressionModeChange(opt.value);
+                    } else {
+                      setLocalExprMode(opt.value);
+                    }
+                    setExprMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-left text-[11px] transition cursor-pointer ${
+                    selected
+                      ? "bg-emerald-400/20 font-semibold text-emerald-200"
+                      : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  {selected && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {!compact && <>
       <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-20 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
         <button
           type="button"
@@ -613,6 +1068,7 @@ export function Avatar3DViewer({
           {glbNote}
         </div>
       )}
+      </>}
     </div>
   );
 }

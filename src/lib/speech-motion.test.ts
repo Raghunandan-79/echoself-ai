@@ -1,0 +1,63 @@
+/// <reference types="bun" />
+import { expect, test } from "bun:test";
+import { acousticMouth, easeTime, estimateSpeech, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
+import type { SpeechCue } from "./types";
+
+const cues: SpeechCue[] = [[30, 70, 21], [100, 180, 2], [280, 90, 21], [370, 120, 7], [490, 100, 6]];
+
+test("browser speech has multiple poses per word, with lip closures and pauses", () => {
+  const word = estimateSpeech("boom!");
+  expect(word.map(cue => cue[2])).toEqual([21, 7, 21, 0]);
+  expect(timedMouth(word, 25)[0]).toBe(0);
+  expect(timedMouth(word, 92)[1]).toBeLessThan(0);
+  expect(timedMouth(word, 180)[0]).toBe(0);
+  expect(timedMouth(word, 270)[0]).toBe(0);
+});
+
+test("fallback uses one distinct tile per pose and the original portrait for closures", () => {
+  for (const name of ["kabir", "meera"]) {
+    const poses = Array.from({length: 22}, (_, id) => speechPose(name, ...timedMouth([[0, 100, id]], 10)));
+    expect(poses.every(p => Number.isInteger(p) && p >= 0 && p < 32)).toBe(true);
+    expect(poses[0]).toBe(0);
+    expect(poses[21]).toBe(0);
+    expect(new Set([poses[2], poses[6], poses[7]]).size).toBe(3);
+  }
+});
+
+test("rejects legacy low-resolution and incomplete mouth sheets", () => {
+  expect(validSpeechSheet(1536, 256, 58)).toBe(false);
+  expect(validSpeechSheet(3072, 512, 58)).toBe(false);
+  expect(validSpeechSheet(4096, 384, 58)).toBe(false);
+  expect(validSpeechSheet(4096, 512, 58)).toBe(true);
+  expect(validSpeechSheet(4096, 4096, 500)).toBe(true);
+});
+
+test("silence and M/B/P close completely, including on replay", () => {
+  for (const ms of [0, 42, 66, 280, 321, 590, 900, 65]) expect(timedMouth(cues, ms)[0]).toBe(0);
+  expect(timedMouth([[10, 40, 2], [140, 90, 1]], 80)[0]).toBe(0);
+});
+
+test("wide, rounded and spread vowels have different shapes", () => {
+  expect(timedMouth(cues, 120)[0]).toBeGreaterThan(.8);
+  expect(timedMouth(cues, 400)[1]).toBeLessThan(-.5);
+  expect(timedMouth(cues, 505)[1]).toBeGreaterThan(.5);
+  expect(timedMouth(cues, 270)[0]).toBeLessThan(timedMouth(cues, 240)[0]);
+});
+
+test("analyser fallback gates silence even with a stale spectrum", () => {
+  const samples = new Float32Array(512);
+  const bins = new Uint8Array(256).fill(150);
+  expect(acousticMouth(samples, bins, 48000)[0]).toBe(0);
+  samples.forEach((_, i) => samples[i] = Math.sin(i * .06) * .16);
+  expect(acousticMouth(samples, bins, 48000)[0]).toBeGreaterThan(.4);
+  bins.fill(0).fill(220, 36, 80);
+  expect(acousticMouth(samples, bins, 48000)[0]).toBeLessThan(.25);
+});
+
+test("face smoothing follows elapsed time at different refresh rates", () => {
+  for (const fps of [24, 30, 60, 120]) {
+    let value = 0;
+    for (let i = 0; i < fps / 2; i++) value += (1 - value) * easeTime(1 / fps, .16);
+    expect(value).toBeCloseTo(1 - Math.exp(-.5 / .16), 6);
+  }
+});

@@ -1,204 +1,30 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
-import { synthesizeAvatarSpeechAndVideo } from "@/lib/avatar-speech";
-import { deleteAvatar, getAvatar, listAvatars, saveAvatar } from "@/lib/avatar-store";
-import { getUploadsDir } from "@/lib/db";
-import { prepareLocalAvatar } from "@/lib/local-engine";
-
-const ALLOWED_IMAGE_EXT = /\.(png|jpg|jpeg|webp)$/i;
+import { getAvatar, saveAvatar } from "@/lib/avatar-store";
+import { isPreset, presets } from "@/lib/avatar-presets";
 
 export async function GET(req: NextRequest) {
-  const id = (req.nextUrl.searchParams.get("id") || "").trim();
+  const id = req.nextUrl.searchParams.get("id")?.trim();
   if (id) {
-    const avatar = getAvatar(id);
-    if (!avatar) {
-      return NextResponse.json({ ok: false, error: "Avatar not found" }, { status: 404 });
-    }
+    const avatar = isPreset(id) && getAvatar(id);
+    if (!avatar) return NextResponse.json({ ok: false, error: "Unknown companion" }, { status: 404 });
     return NextResponse.json({ ok: true, avatar });
   }
-  return NextResponse.json({ ok: true, avatars: listAvatars() });
+  const avatars = presets.map((preset) => getAvatar(preset.id) ?? preset);
+  return NextResponse.json({ ok: true, avatars });
 }
 
-export async function POST(req: NextRequest) {
-  try {
-    const fd = await req.formData();
-    const name = String(fd.get("name") || "").trim();
-    const photo = fd.get("photo");
-    const voiceId = String(fd.get("voiceId") || "hf_beta").trim();
-    const voiceLabel = String(fd.get("voiceLabel") || voiceId).trim();
-    const personalityPrompt = String(
-      fd.get("personalityPrompt") ||
-        "You are a warm, articulate, and helpful digital twin speaking naturally.",
-    ).trim();
-    const speakingSpeed = Math.max(
-      0.75,
-      Math.min(1.4, Number(fd.get("speakingSpeed") || 1.0) || 1.0),
-    );
-    const generateSample = String(fd.get("generateSample") || "false") === "true";
-    const hqEnhance = String(fd.get("hqEnhance") || "false") === "true";
-
-    if (!name) {
-      return NextResponse.json({ ok: false, error: "Avatar name is required." }, { status: 400 });
-    }
-    if (!(photo instanceof File) || photo.size === 0) {
-      return NextResponse.json(
-        { ok: false, error: "A clear front-facing portrait image is required." },
-        { status: 400 },
-      );
-    }
-    if (!ALLOWED_IMAGE_EXT.test(photo.name)) {
-      return NextResponse.json(
-        { ok: false, error: "Portrait must be PNG, JPG, JPEG, or WebP." },
-        { status: 400 },
-      );
-    }
-
-    const avatarId = `av_${crypto.randomBytes(5).toString("hex")}`;
-    const ext = path.extname(photo.name).toLowerCase() || ".jpg";
-    const photoFileName = `${avatarId}_front${ext}`;
-    const photoPath = path.join(getUploadsDir(), photoFileName);
-    fs.writeFileSync(photoPath, Buffer.from(await photo.arrayBuffer()));
-
-    // Save optional multi-angle reference photos securely on disk
-    const extraPhotoFileNames: string[] = [];
-    const extras = fd.getAll("extra_photos");
-    for (let i = 0; i < extras.length; i++) {
-      const f = extras[i];
-      if (f instanceof File && f.size > 0 && ALLOWED_IMAGE_EXT.test(f.name)) {
-        const exExt = path.extname(f.name).toLowerCase() || ".jpg";
-        const fname = `${avatarId}_angle${i + 1}${exExt}`;
-        fs.writeFileSync(path.join(getUploadsDir(), fname), Buffer.from(await f.arrayBuffer()));
-        extraPhotoFileNames.push(fname);
-      }
-    }
-
-    // Validate & cache face landmarks locally via YuNet
-    const prep = await prepareLocalAvatar({ photoPath });
-    if (!prep.ok) {
-      return NextResponse.json(
-        { ok: false, error: prep.error || "Failed to analyze portrait face." },
-        { status: 500 },
-      );
-    }
-
-    const savedAvatar = saveAvatar({
-      id: avatarId,
-      name,
-      photoFileName,
-      extraPhotoFileNames,
-      voiceId,
-      voiceLabel,
-      personalityPrompt,
-      speakingSpeed,
-      faceDetected: prep.faceDetected,
-      landmarks: prep.landmarks,
-      approved: true,
-      createdAt: new Date().toISOString(),
-    });
-
-    let avatar = savedAvatar;
-    if (generateSample) {
-      const greeting = `Hi, I am ${name}, ready whenever you want to talk.`;
-      const media = await synthesizeAvatarSpeechAndVideo({
-        avatar: savedAvatar,
-        text: greeting,
-        speedOverride: speakingSpeed,
-        renderVideo: true,
-        hqEnhance,
-      });
-      if (media.ok && media.videoUrl) {
-        avatar = saveAvatar({
-          ...savedAvatar,
-          sampleVideoUrl: media.videoUrl,
-        });
-      }
-      if (media.audioUrl) {
-        const audioOnDisk = path.join(getUploadsDir(), path.basename(media.audioUrl));
-        if (fs.existsSync(audioOnDisk)) fs.unlinkSync(audioOnDisk);
-      }
-    }
-
-    return NextResponse.json({ ok: true, avatar, faceDetected: prep.faceDetected }, { status: 201 });
-  } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Avatar creation failed" },
-      { status: 500 },
-    );
-  }
-}
-
+// Portraits and identities are fixed. The studio can still change a companion's voice.
 export async function PATCH(req: NextRequest) {
-  try {
-    const body = (await req.json()) as {
-      id?: string;
-      name?: string;
-      voiceId?: string;
-      voiceLabel?: string;
-      photoFileName?: string;
-      personalityPrompt?: string;
-      speakingSpeed?: number;
-      approved?: boolean;
-      refreshLandmarks?: boolean;
-    };
-    const id = (body.id || "").trim();
-    const existing = id ? getAvatar(id) : undefined;
-    if (!existing) {
-      return NextResponse.json({ ok: false, error: "Avatar not found" }, { status: 404 });
-    }
-
-    let nextPhotoFileName = existing.photoFileName;
-    if (body.photoFileName) {
-      const candidate = path.basename(body.photoFileName.trim());
-      if (fs.existsSync(path.join(getUploadsDir(), candidate))) {
-        nextPhotoFileName = candidate;
-      }
-    }
-
-    let nextLandmarks = existing.landmarks;
-    let nextFaceDetected = existing.faceDetected;
-    if (body.refreshLandmarks || nextPhotoFileName !== existing.photoFileName) {
-      const photoPath = path.join(getUploadsDir(), path.basename(nextPhotoFileName));
-      if (fs.existsSync(photoPath)) {
-        const prep = await prepareLocalAvatar({ photoPath });
-        if (prep.ok) {
-          nextFaceDetected = prep.faceDetected;
-          nextLandmarks = prep.landmarks;
-        }
-      }
-    }
-
-    const updated = saveAvatar({
-      ...existing,
-      name: body.name?.trim() || existing.name,
-      photoFileName: nextPhotoFileName,
-      voiceId: body.voiceId?.trim() || existing.voiceId,
-      voiceLabel: body.voiceLabel?.trim() || existing.voiceLabel,
-      personalityPrompt: body.personalityPrompt?.trim() || existing.personalityPrompt,
-      speakingSpeed:
-        body.speakingSpeed !== undefined
-          ? Math.max(0.75, Math.min(1.4, body.speakingSpeed))
-          : existing.speakingSpeed,
-      faceDetected: nextFaceDetected,
-      landmarks: nextLandmarks,
-      approved: body.approved ?? existing.approved,
-    });
-
-    return NextResponse.json({ ok: true, avatar: updated });
-  } catch (err) {
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Update failed" },
-      { status: 500 },
-    );
+  const body = await req.json().catch(() => null);
+  if (!body || typeof body.id !== "string" || !isPreset(body.id) ||
+      typeof body.voiceId !== "string" || !body.voiceId.trim() ||
+      Object.keys(body).some((key) => !["id", "voiceId", "voiceLabel"].includes(key))) {
+    return NextResponse.json({ ok: false, error: "Choose a companion and a voice." }, { status: 400 });
   }
-}
-
-export async function DELETE(req: NextRequest) {
-  const id = (req.nextUrl.searchParams.get("id") || "").trim();
-  if (!id) {
-    return NextResponse.json({ ok: false, error: "?id= required" }, { status: 400 });
-  }
-  const ok = deleteAvatar(id);
-  return NextResponse.json({ ok }, { status: ok ? 200 : 404 });
+  const existing = getAvatar(body.id);
+  if (!existing) return NextResponse.json({ ok: false, error: "Unknown companion" }, { status: 404 });
+  const voiceId = body.voiceId.trim();
+  const voiceLabel = typeof body.voiceLabel === "string" ? body.voiceLabel.trim() : "";
+  const avatar = saveAvatar({ ...existing, voiceId, voiceLabel: voiceLabel || voiceId });
+  return NextResponse.json({ ok: true, avatar });
 }

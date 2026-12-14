@@ -1,0 +1,113 @@
+.shell {
+  --mint: #9bf0cf;
+  --line: #293331;
+  --edge: clamp(16px, 5vw, 84px);
+  min-height: 100svh;
+  color: #f4f7f6;
+  background: #0c1212;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+.shell button:enabled { cursor: pointer; }
+.shell :is(a,button,select):focus-visible { outline: 3px solid var(--mint); outline-offset: 4px; }
+.header { border-bottom: 1px solid var(--line); }
+.bar, .main { width: min(1160px, 100% - 2 * var(--edge)); margin-inline: auto; }
+.bar { display: flex; align-items: center; justify-content: space-between; min-height: 76px; gap: 24px; }
+.brand, .nav, .nav button, .diagnostics, .actions, .actions > * { display: flex; align-items: center; }
+.brand { gap: 9px; font-size: 23px; letter-spacing: -.055em; font-weight: 650; }
+.brand svg { color: var(--mint); }
+.nav { align-self: stretch; gap: clamp(14px,2.1vw,34px); }
+.nav button {
+  gap: 7px;
+  white-space: nowrap;
+  height: 100%;
+  padding: 0 1px;
+  position: relative;
+  color: #aab9b6;
+  font-size: 14px;
+  font-weight: 500;
+  transition: color 160ms ease;
+}
+.nav button:hover { color: white; }
+.nav button[aria-current] { color: var(--mint); }
+.nav button[aria-current]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: currentColor;
+}
+.diagnostics {
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  color: #bdcbc8;
+  border: 1px solid #364340;
+  border-radius: 50%;
+}
+.diagnostics:is(:hover,[aria-pressed=true]) { color: var(--mint); border-color: currentColor; }
+.main { padding-block: clamp(26px,5vh,60px) 44px; }
+.picker { max-width: 1060px; margin-inline: auto; }
+.picker h1, .details h2 {
+  font-size: clamp(34px, 3.8vw, 54px);
+  font-weight: 560;
+  letter-spacing: -.05em;
+  line-height: 1.12;
+}
+.picker > p { margin: 10px 0 clamp(20px,3.7vh,36px); color: #b2c0bd; font-size: clamp(15px,1.3vw,18px); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: clamp(16px,2vw,28px); }
+.portrait {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  background: #253533;
+  min-height: clamp(450px, 65svh, 620px);
+  display: flex;
+  align-items: flex-end;
+  animation: enter 400ms ease-out backwards;
+}
+.portrait + .portrait { animation-delay: 60ms; background: #483c34; }
+.portrait img, .portrait::after { position: absolute; inset: 0; height: 100%; width: 100%; z-index: -1; }
+.portrait img { object-fit: cover; object-position: 50% 30%; transition: transform 450ms cubic-bezier(.2,.75,.3,1); }
+.portrait::after { content: ""; background: linear-gradient(transparent 40%, rgb(5 12 12 / .12) 53%, rgb(5 12 12 / .86) 83%, #070c0dee); }
+.details { padding: clamp(22px, 2.6vw, 36px); width: 100%; }
+.details h2 { font-size: clamp(34px,3.1vw,46px); }
+.details p { font-size: 15px; margin-block: 6px 22px; line-height: 1.4; color: #eef4f2; text-wrap: pretty; }
+.actions { gap: 10px; }
+.actions > * {
+  font-size: 15px;
+  font-weight: 600;
+  min-height: 46px;
+  padding: 0 22px;
+  justify-content: center;
+  gap: 9px;
+  border-radius: 99px;
+  transition: transform 180ms ease, background 180ms ease;
+}
+.actions a { color: #0c271e; background: var(--mint); }
+.actions button { border: 1px solid #ffffff70; background: #12181875; }
+.actions a:hover { background: #bcffdf; }
+.actions button:hover { background: #ffffff26; }
+@media (hover:hover) {
+  .portrait:hover img { transform: scale(1.025); }
+  .actions > :hover { transform: translateY(-2px); }
+}
+@keyframes enter { from { opacity: 0; transform: translateY(10px); } }
+@media (max-width: 960px) {
+  .bar { flex-wrap: wrap; gap: 0; padding-top: 12px; }
+  .nav { order: 3; width: 100%; height: 54px; justify-content: space-between; overflow-x: auto; }
+  .nav button:focus-visible { outline-offset: -3px !important; }
+  .portrait { min-height: clamp(405px,52vw,500px); }
+  .details p { font-size: 14px; }
+  .actions > * { padding-inline: 16px; }
+}
+@media (max-width: 700px) {
+  .nav { gap: 23px; scrollbar-width: thin; }
+  .nav button svg { display: none; }
+  .pair { grid-template-columns: 1fr; }
+  .portrait { min-height: clamp(400px, 113vw, 530px); }
+  .picker h1 { font-size: clamp(28px,8.6vw,40px); }
+  .details { padding: 20px; }
+  .details p { margin-block: 5px 16px; }
+  .actions > * { flex: 1; padding-inline: 8px; white-space: nowrap; font-size: 14px; }
+}

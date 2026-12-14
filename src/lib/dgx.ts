@@ -110,9 +110,7 @@ function sendHttpRequestOnce(params: {
           ? {
               agent: dgxHttpsAgent,
               servername: url.hostname,
-              // Use TLSv1.2 so smaller ClientHello packets avoid ISP/middlebox TLS 1.3 resets.
               minVersion: "TLSv1.2" as const,
-              maxVersion: "TLSv1.2" as const,
             }
           : {}),
         headers: {
@@ -159,6 +157,7 @@ function sendHttpRequestOnce(params: {
     const connectTimer = setTimeout(() => {
       if (!handshakeDone && !settled) {
         settled = true;
+        clearTimeout(totalTimer);
         req.destroy(new Error(`Connect/TLS timeout (${connectTimeoutMs}ms) via ${connectHost}`));
         resolve({
           retryablePreResponseError: new Error(
@@ -221,27 +220,32 @@ async function dgxFetch(
   const method = options.method || "GET";
   const totalTimeoutMs = options.timeoutMs ?? 20000;
   const { bodyBuf, headers } = await serializeBody(options.body, options.headers || {});
-  const candidates = await resolveCandidateIps(url.hostname);
-
-  const connectTimeoutMs = Math.min(3500, totalTimeoutMs);
-  const attempts = [...candidates, ...candidates, ...candidates].slice(0, 6);
+  // Use the system resolver first, including campus VPN and split DNS.
+  const deadline = Date.now() + totalTimeoutMs;
+  const attempts = [url.hostname];
   let lastErr: Error | undefined;
 
   for (const ip of attempts) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("DGX request timed out");
     const { response, retryablePreResponseError } = await sendHttpRequestOnce({
       url,
       connectHost: ip,
       method,
       headers,
       bodyBuf,
-      connectTimeoutMs,
-      totalTimeoutMs,
+      connectTimeoutMs: Math.min(3500, remaining),
+      totalTimeoutMs: remaining,
     });
     if (response) return response;
     if (retryablePreResponseError) {
       lastErr = retryablePreResponseError;
       if (lastGoodIpByHost.get(url.hostname) === ip) {
         lastGoodIpByHost.delete(url.hostname);
+      }
+      if (ip === url.hostname) {
+        const candidates = await resolveCandidateIps(url.hostname);
+        attempts.push(...candidates.filter(candidate => candidate !== ip).slice(0, 2));
       }
     }
   }
@@ -439,7 +443,7 @@ export async function callDgxChat(params: {
   } catch (err) {
     const latencyMs = Date.now() - started;
     const rawMsg = err instanceof Error ? err.message : "Request failed";
-    const isTimeout = rawMsg.toLowerCase().includes("timeout") || rawMsg.toLowerCase().includes("abort");
+    const isTimeout = /timeout|timed out|abort/i.test(rawMsg);
     return {
       ok: false,
       model: params.model,

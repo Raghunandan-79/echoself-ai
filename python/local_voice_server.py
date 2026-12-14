@@ -35,6 +35,7 @@ _chatterbox = None
 _whisper = None
 _wav2lip_sess = None
 _gfpgan_sess = None
+_modnet_sess = None
 _yolo_sess = None
 _mel_basis = None
 _face_cache: dict = {}
@@ -43,6 +44,7 @@ AVATAR_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "echoself_ava
 WAV2LIP_URL = "https://huggingface.co/bluefoxcreation/Wav2lip-Onnx/resolve/main/wav2lip_gan.onnx"
 YUNET_URL = "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx"
 GFPGAN_URL = "https://huggingface.co/Neus/GFPGANv1.4/resolve/main/GFPGANv1.4.onnx"
+MODNET_URL = "https://huggingface.co/onnx-community/modnet-webnn/resolve/main/onnx/model.onnx"
 YOLOV8_URL = "https://huggingface.co/Kalray/yolov8/resolve/main/yolov8s.onnx"
 
 COCO_CLASSES = [
@@ -319,13 +321,43 @@ def _ensure_avatar_models() -> tuple[str, str]:
     return w2l_path, yunet_path
 
 
+def _create_ort_session(model_path: str, prefer_gpu: bool = True):
+    import onnxruntime as ort
+
+    available = ort.get_available_providers()
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    if prefer_gpu and "DmlExecutionProvider" in available:
+        opts.enable_mem_pattern = False
+        try:
+            return ort.InferenceSession(
+                model_path,
+                sess_options=opts,
+                providers=["DmlExecutionProvider", "CPUExecutionProvider"],
+            )
+        except Exception:
+            pass
+    opts.intra_op_num_threads = min(8, max(4, (os.cpu_count() or 8) - 2))
+    opts.inter_op_num_threads = 2
+    return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+
+
 def get_wav2lip():
     global _wav2lip_sess
     if _wav2lip_sess is None:
-        import onnxruntime as ort
-
         w2l_path, _ = _ensure_avatar_models()
-        _wav2lip_sess = ort.InferenceSession(w2l_path, providers=["CPUExecutionProvider"])
+        _wav2lip_sess = _create_ort_session(w2l_path, prefer_gpu=True)
+        # Pre-compile DirectML shaders once for fixed batch_size=32 so every clip runs without recompile stalls
+        try:
+            _wav2lip_sess.run(
+                None,
+                {
+                    "mel": np.zeros((32, 1, 80, 16), dtype=np.float32),
+                    "vid": np.zeros((32, 6, 96, 96), dtype=np.float32),
+                },
+            )
+        except Exception:
+            pass
     return _wav2lip_sess
 
 
@@ -333,14 +365,26 @@ def get_gfpgan():
     global _gfpgan_sess
     if _gfpgan_sess is None:
         import urllib.request
-        import onnxruntime as ort
 
         os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
         gfp_path = os.path.join(AVATAR_CACHE_DIR, "GFPGANv1.4.onnx")
         if not os.path.exists(gfp_path) or os.path.getsize(gfp_path) < 10_000_000:
             urllib.request.urlretrieve(GFPGAN_URL, gfp_path)
-        _gfpgan_sess = ort.InferenceSession(gfp_path, providers=["CPUExecutionProvider"])
+        _gfpgan_sess = _create_ort_session(gfp_path, prefer_gpu=True)
     return _gfpgan_sess
+
+
+def get_modnet():
+    global _modnet_sess
+    if _modnet_sess is None:
+        import urllib.request
+
+        os.makedirs(AVATAR_CACHE_DIR, exist_ok=True)
+        mp = os.path.join(AVATAR_CACHE_DIR, "modnet.onnx")
+        if not os.path.exists(mp) or os.path.getsize(mp) < 5_000_000:
+            urllib.request.urlretrieve(MODNET_URL, mp)
+        _modnet_sess = _create_ort_session(mp, prefer_gpu=True)
+    return _modnet_sess
 
 
 def _detect_primary_face(img: np.ndarray, yunet_path: str):
@@ -477,6 +521,38 @@ def _prepare_portrait_and_face(photo_path: str) -> dict:
     x1 = max(0, min(w - side, x1))
     x2 = x1 + side
 
+    # Compute foreground person alpha matte + clean static background ONCE via MODNet
+    fg_alpha = None
+    bg_clean = None
+    try:
+        m_sess = get_modnet()
+        mw_in = max(256, min(512, int(round(w / 32.0)) * 32))
+        mh_in = max(256, min(512, int(round(h / 32.0)) * 32))
+        rgb_in = cv2.cvtColor(cv2.resize(img, (mw_in, mh_in), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+        inp_m = ((rgb_in.astype(np.float32) / 255.0) - 0.5) / 0.5
+        inp_m = np.transpose(inp_m, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
+        alpha_raw = m_sess.run(None, {m_sess.get_inputs()[0].name: inp_m})[0][0, 0]
+        alpha_full = cv2.resize(np.clip(alpha_raw, 0.0, 1.0), (w, h), interpolation=cv2.INTER_LINEAR)
+        fg_alpha = cv2.GaussianBlur(alpha_full.astype(np.float32), (5, 5), 0)[..., np.newaxis]
+
+        # Dilate person hole slightly & compute clean static background (solid fill for studio cutouts, inpaint for rooms)
+        border_mask = np.zeros((h, w), dtype=bool)
+        border_mask[: max(8, h // 12), :] = True
+        border_mask[:, : max(8, w // 12)] = True
+        border_mask[:, -max(8, w // 12) :] = True
+        bg_samples = img[border_mask & (alpha_full < 0.15)]
+        if len(bg_samples) >= 50 and float(np.std(bg_samples)) < 14.0:
+            fill_bgr = np.median(bg_samples, axis=0).astype(np.float32)
+            bg_clean = np.empty((h, w, 3), dtype=np.float32)
+            bg_clean[:, :] = fill_bgr
+        else:
+            hole = (alpha_full > 0.25).astype(np.uint8) * 255
+            hole = cv2.dilate(hole, np.ones((19, 19), dtype=np.uint8), iterations=1)
+            bg_clean = cv2.inpaint(img, hole, 9, cv2.INPAINT_TELEA).astype(np.float32)
+    except Exception:
+        fg_alpha = None
+        bg_clean = None
+
     info = {
         "mtime": mtime,
         "img": img,
@@ -491,6 +567,8 @@ def _prepare_portrait_and_face(photo_path: str) -> dict:
         "mouth_right": det["mouth_right"],
         "mouth_left": det["mouth_left"],
         "face_detected": det["detected"],
+        "fg_alpha": fg_alpha,
+        "bg_clean": bg_clean,
     }
     _face_cache[photo_path] = info
     return info
@@ -680,6 +758,136 @@ def avatar_prepare(req: AvatarPrepareRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+def _build_perspective_matrix(
+    w: int,
+    h: int,
+    cx: float,
+    cy: float,
+    yaw_deg: float,
+    pitch_deg: float,
+    roll_deg: float,
+    zoom: float = 1.03,
+) -> np.ndarray:
+    """Compute a 3x3 homography for natural 3D EchoMimic-like head pose around face center."""
+    focal = float(max(w, h)) * 1.45
+    yr = np.deg2rad(yaw_deg)
+    pr = np.deg2rad(pitch_deg)
+    rr = np.deg2rad(roll_deg)
+
+    ry_m = np.array(
+        [[np.cos(yr), 0.0, np.sin(yr)], [0.0, 1.0, 0.0], [-np.sin(yr), 0.0, np.cos(yr)]],
+        dtype=np.float64,
+    )
+    rx_m = np.array(
+        [[1.0, 0.0, 0.0], [0.0, np.cos(pr), -np.sin(pr)], [0.0, np.sin(pr), np.cos(pr)]],
+        dtype=np.float64,
+    )
+    rz_m = np.array(
+        [[np.cos(rr), -np.sin(rr), 0.0], [np.sin(rr), np.cos(rr), 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    rot = rz_m @ rx_m @ ry_m
+    r0 = rot[:, 0]
+    r1 = rot[:, 1]
+    t_vec = np.array([0.0, 0.0, focal], dtype=np.float64)
+    k = np.array([[focal * zoom, 0.0, cx], [0.0, focal * zoom, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    h_cam = k @ np.column_stack([r0, r1, t_vec])
+    t_shift = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    h_mat = h_cam @ t_shift
+    h_mat /= max(1e-8, h_mat[2, 2])
+    return h_mat.astype(np.float32)
+
+
+def _precompute_expr_warp_maps(
+    fw: int,
+    fh: int,
+    right_eye_rel: tuple[float, float],
+    left_eye_rel: tuple[float, float],
+    mouth_r_rel: tuple[float, float],
+    mouth_l_rel: tuple[float, float],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Precompute static meshgrid and brow/smile weight maps once per render call."""
+    yy, xx = np.mgrid[0:fh, 0:fw].astype(np.float32)
+    brow_map = np.zeros((fh, fw), dtype=np.float32)
+    smile_map = np.zeros((fh, fw), dtype=np.float32)
+
+    eye_span = max(
+        24.0,
+        float(np.hypot(left_eye_rel[0] - right_eye_rel[0], left_eye_rel[1] - right_eye_rel[1])),
+    )
+    br_rx = eye_span * 0.34
+    br_ry = eye_span * 0.16
+    for ex, ey in (right_eye_rel, left_eye_rel):
+        by = ey - eye_span * 0.24
+        dist = ((xx - ex) / br_rx) ** 2 + ((yy - by) / br_ry) ** 2
+        brow_map += np.clip(1.0 - dist, 0.0, 1.0) ** 1.5
+
+    mc_rx = eye_span * 0.28
+    mc_ry = eye_span * 0.24
+    for cx, cy in (mouth_r_rel, mouth_l_rel):
+        dist = ((xx - cx) / mc_rx) ** 2 + ((yy - cy) / mc_ry) ** 2
+        smile_map += np.clip(1.0 - dist, 0.0, 1.0) ** 1.5
+
+    return xx, yy, brow_map, smile_map
+
+
+def _apply_brow_smile_micro_warp_fast(
+    face_roi: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+    brow_map: np.ndarray,
+    smile_map: np.ndarray,
+    brow_lift: float,
+    smile_lift: float,
+) -> np.ndarray:
+    """Fast per-frame cv2.remap using precomputed brow & smile displacement maps."""
+    import cv2
+
+    if abs(brow_lift) < 0.15 and abs(smile_lift) < 0.15:
+        return face_roi
+    map_y = (yy + brow_map * np.float32(brow_lift) + smile_map * np.float32(smile_lift)).astype(np.float32)
+    return cv2.remap(
+        face_roi,
+        xx,
+        map_y,
+        interpolation=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REFLECT_101,
+    )
+
+
+class MouthRequest(BaseModel):
+    companion: str
+    audio: str
+
+
+@app.post("/avatar/mouth")
+def avatar_mouth(req: MouthRequest):
+    """Generate only mouth frames. The browser animates the rest of the face."""
+    import re
+    from pathlib import Path
+    from fastapi.responses import Response
+    if __package__:
+        from .live_mouth import PORTRAITS, render_sheet
+    else:
+        from live_mouth import PORTRAITS, render_sheet
+
+    if req.companion not in PORTRAITS or not re.fullmatch(r"av_audio_[0-9]+_[0-9a-f]{6}\.(wav|mp3)", req.audio):
+        raise HTTPException(status_code=400, detail="Invalid speech clip")
+    uploads = Path(__file__).resolve().parents[1] / "data" / "uploads"
+    audio = uploads / req.audio
+    if not audio.is_file() or audio.resolve().parent != uploads.resolve():
+        raise HTTPException(status_code=404, detail="Speech clip missing")
+    if not _avatar_lock.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="Renderer busy")
+    try:
+        sheet, count = render_sheet(get_wav2lip(), req.companion, audio)
+        return Response(content=sheet, media_type="image/jpeg", headers={"X-Frames": str(count)})
+    except (ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=422, detail="Unable to animate this clip") from exc
+    finally:
+        _avatar_lock.release()
+
+
 @app.post("/avatar/render")
 def avatar_render(req: AvatarRenderRequest):
     if not os.path.exists(req.photo_path):
@@ -692,11 +900,19 @@ def avatar_render(req: AvatarRenderRequest):
     started = time.time()
     tmp_wav = None
     is_tmp_wav = False
+    proc = None
     try:
         fps = 25
         mel_chunks, tmp_wav, is_tmp_wav, duration_secs, speech_weights = _wav2lip_mel_chunks(
             req.audio_path, speed=req.speed, fps=fps
         )
+
+        # Compute smoothed phrase energy curve for EchoMimic-like natural head nods & brow emphasis
+        if len(speech_weights) > 4:
+            k_phrase = np.ones(11, dtype=np.float32) / 11.0
+            phrase_curve = np.convolve(np.pad(speech_weights, (5, 5), mode="edge"), k_phrase, mode="valid")
+        else:
+            phrase_curve = speech_weights.copy()
 
         with _avatar_lock:
             info = _prepare_portrait_and_face(req.photo_path)
@@ -707,9 +923,27 @@ def avatar_render(req: AvatarRenderRequest):
             x1, y1, x2, y2 = info["bbox"]
             fw, fh = x2 - x1, y2 - y1
             eyes = info["eyes"]
+            face_cx = float((info["face_box"][0] + info["face_box"][2] * 0.5))
+            face_cy = float((info["face_box"][1] + info["face_box"][3] * 0.72))
+            fg_alpha = info.get("fg_alpha")
+            bg_clean = info.get("bg_clean")
+            alpha_u8 = (
+                np.clip(fg_alpha[:, :, 0] * 255.0, 0, 255).astype(np.uint8)
+                if fg_alpha is not None
+                else None
+            )
+
+            re_rel = (float(eyes[0][0] - x1), float(eyes[0][1] - y1))
+            le_rel = (float(eyes[1][0] - x1), float(eyes[1][1] - y1))
+            mr_rel = (float(info["mouth_right"][0] - x1), float(info["mouth_right"][1] - y1))
+            ml_rel = (float(info["mouth_left"][0] - x1), float(info["mouth_left"][1] - y1))
+            xx_expr, yy_expr, brow_w_map, smile_w_map = _precompute_expr_warp_maps(
+                fw, fh, re_rel, le_rel, mr_rel, ml_rel
+            )
 
             face_crop = base_img[y1:y2, x1:x2]
             face_crop_f = face_crop.astype(np.float32)
+            skin_detail = face_crop_f - cv2.GaussianBlur(face_crop_f, (0, 0), 2.1)
             face_96 = cv2.resize(face_crop, (96, 96), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
             masked_96 = face_96.copy()
             masked_96[48:, :, :] = 0.0
@@ -727,9 +961,9 @@ def avatar_render(req: AvatarRenderRequest):
                 )
             )
             mcx = int(np.clip(round(mx), 8, max(8, fw - 8)))
-            mcy = int(np.clip(round(my + mw * 0.16), 8, max(8, fh - 8)))
-            rx = max(12, int(round(mw * 0.90)))
-            ry = max(10, int(round(mw * 0.72)))
+            mcy = int(np.clip(round(my + mw * 0.20), 8, max(8, fh - 8)))
+            rx = max(12, int(round(mw * 0.94)))
+            ry = max(10, int(round(mw * 0.78)))
 
             raw_mask = np.zeros((fh, fw), dtype=np.float32)
             cv2.ellipse(raw_mask, (mcx, mcy), (rx, ry), 0, 0, 360, 1.0, -1)
@@ -737,9 +971,10 @@ def avatar_render(req: AvatarRenderRequest):
             nose_cut = max(0, int(round(info["nose"][1] - y1 + (my - (info["nose"][1] - y1)) * 0.22)))
             if 0 < nose_cut < mcy:
                 raw_mask[:nose_cut, :] = 0.0
-            blur_k = max(13, (int(mw * 0.42) | 1))
+            blur_k = max(15, (int(mw * 0.45) | 1))
             mouth_mask_2d = cv2.GaussianBlur(raw_mask, (blur_k, blur_k), 0)
             mouth_mask = mouth_mask_2d[..., np.newaxis]
+            outer_pore_mask = np.clip((1.0 - mouth_mask) * (mouth_mask > 0.06), 0.0, 1.0)
 
             # Boundary skin-tone ring to calibrate luminance/tint between original photo and Wav2Lip output
             ring_mask = (mouth_mask_2d > 0.08) & (mouth_mask_2d < 0.45)
@@ -768,7 +1003,7 @@ def avatar_render(req: AvatarRenderRequest):
                 "-c:v",
                 "libx264",
                 "-preset",
-                "fast",
+                "superfast",
                 "-crf",
                 "19",
                 "-pix_fmt",
@@ -786,55 +1021,115 @@ def avatar_render(req: AvatarRenderRequest):
                 ff_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
             )
 
-            batch_size = 25
+            # Run Wav2Lip in fixed batch_size=32 GPU chunks (prevents DirectML shader recompiles!)
             total_frames = len(mel_chunks)
+            batch_size = 32
+            vid_batch_fixed = np.repeat(single_vid[np.newaxis, :, :, :], batch_size, axis=0)
+            pred_chunks = []
             for start in range(0, total_frames, batch_size):
                 end = min(total_frames, start + batch_size)
                 bsz = end - start
-                mel_batch = np.stack([mel_chunks[k][np.newaxis, :, :] for k in range(start, end)], axis=0).astype(
-                    np.float32
+                mel_batch = np.zeros((batch_size, 1, 80, 16), dtype=np.float32)
+                for k in range(bsz):
+                    mel_batch[k, 0] = mel_chunks[start + k]
+                pred_chunks.append(sess.run(None, {"mel": mel_batch, "vid": vid_batch_fixed})[0][:bsz])
+
+            pred_all = np.concatenate(pred_chunks, axis=0)
+            if total_frames >= 3:
+                p_pad = np.pad(pred_all, ((1, 1), (0, 0), (0, 0), (0, 0)), mode="edge")
+                pred_all = (0.18 * p_pad[:-2] + 0.64 * p_pad[1:-1] + 0.18 * p_pad[2:]).astype(np.float32)
+
+            # Precompute organic irregular single + double blink curve across video duration
+            blink_curve = np.zeros(total_frames, dtype=np.float32)
+            idx_b = int(round(1.9 * fps))
+            rng = np.random.default_rng(42)
+            while idx_b < total_frames - 4:
+                for offset, val in enumerate((0.45, 0.95, 0.72, 0.25)):
+                    if idx_b + offset < total_frames:
+                        blink_curve[idx_b + offset] = val
+                if rng.random() < 0.24 and idx_b + 8 < total_frames:
+                    for offset, val in enumerate((0.40, 0.90, 0.62)):
+                        if idx_b + 6 + offset < total_frames:
+                            blink_curve[idx_b + 6 + offset] = val
+                    idx_b += int(round((2.6 + rng.random() * 1.4) * fps))
+                else:
+                    idx_b += int(round((2.3 + rng.random() * 1.5) * fps))
+
+            for frame_idx in range(total_frames):
+                t_sec = float(frame_idx) / float(fps)
+                gen_96_f = np.clip(pred_all[frame_idx].transpose(1, 2, 0) * 255.0, 0, 255).astype(np.float32)
+                # Fast 96x96 unsharp crisping before upscale (~16x faster than blurring full crop)
+                blur_96 = cv2.GaussianBlur(gen_96_f, (0, 0), 0.75)
+                sharp_96 = np.clip(gen_96_f * 1.28 - blur_96 * 0.28, 0, 255).astype(np.uint8)
+                gen_sharp = cv2.resize(sharp_96, (fw, fh), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+
+                # Match skin brightness/hue smoothly to the user's actual skin tone
+                if np.any(ring_mask):
+                    color_delta = np.mean(face_crop_f[ring_mask] - gen_sharp[ring_mask], axis=0)
+                    gen_sharp = np.clip(gen_sharp + np.clip(color_delta, -18.0, 18.0), 0, 255)
+
+                weight = float(speech_weights[frame_idx])
+                p_energy = float(phrase_curve[frame_idx])
+                eff_mask = mouth_mask * weight
+
+                face_blended = np.clip(
+                    gen_sharp * eff_mask + face_crop_f * (1.0 - eff_mask) + outer_pore_mask * skin_detail * 0.24,
+                    0,
+                    255,
+                ).astype(np.uint8)
+
+                # Subtle brow & smile emphasis synced to vocal phrasing
+                brow_lift = max(0.0, (p_energy - 0.35) * 4.2) + max(0.0, np.sin(t_sec * 1.15)) * 0.95
+                smile_lift = 1.15 + max(0.0, (0.75 - weight) * 1.35)
+                face_expr = _apply_brow_smile_micro_warp_fast(
+                    face_blended, xx_expr, yy_expr, brow_w_map, smile_w_map, brow_lift, smile_lift
                 )
-                vid_batch = np.repeat(single_vid[np.newaxis, :, :, :], bsz, axis=0)
-                pred = sess.run(None, {"mel": mel_batch, "vid": vid_batch})[0]
 
-                for b in range(bsz):
-                    frame_idx = start + b
-                    gen_96 = np.clip(pred[b].transpose(1, 2, 0) * 255.0, 0, 255).astype(np.uint8)
-                    gen_patch = cv2.resize(gen_96, (fw, fh), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+                frame = base_img.copy()
+                frame[y1:y2, x1:x2] = face_expr
 
-                    # Match skin brightness/hue smoothly to the user's actual skin tone
-                    if np.any(ring_mask):
-                        color_delta = np.mean(face_crop_f[ring_mask] - gen_patch[ring_mask], axis=0)
-                        gen_patch = np.clip(gen_patch + np.clip(color_delta, -18.0, 18.0), 0, 255)
+                if req.hq_enhance:
+                    frame = _enhance_face_gfpgan(frame, info["face_box"])
 
-                    # Mild unsharp crisping so lip/teeth edges hold detail
-                    blur = cv2.GaussianBlur(gen_patch, (0, 0), 1.3)
-                    gen_sharp = np.clip(gen_patch * 1.35 - blur * 0.35, 0, 255)
+                b_strength = float(blink_curve[frame_idx])
+                if b_strength > 0.05:
+                    _apply_natural_blink(frame, eyes, b_strength)
 
-                    weight = float(speech_weights[frame_idx])
-                    eff_mask = mouth_mask * weight
+                # EchoMimic-style in-place 3D perspective head pose + locked static background via MODNet matte
+                boost = 0.80 + p_energy * 0.70
+                yaw_deg = (np.sin(t_sec * 0.90) * 2.2 + np.sin(t_sec * 1.75) * 0.8) * boost
+                pitch_deg = (np.cos(t_sec * 0.70) * 1.3 + (weight - p_energy) * 1.6) * boost
+                roll_deg = (np.sin(t_sec * 0.62) * 1.3 + np.cos(t_sec * 1.20) * 0.55) * boost
+                h_mat = _build_perspective_matrix(
+                    w, h, face_cx, face_cy, yaw_deg, pitch_deg, roll_deg, zoom=1.022
+                )
 
-                    frame = base_img.copy()
-                    blended_face = gen_sharp * eff_mask + face_crop_f * (1.0 - eff_mask)
-                    frame[y1:y2, x1:x2] = np.clip(blended_face, 0, 255).astype(np.uint8)
+                if alpha_u8 is not None and bg_clean is not None:
+                    fg_rgba = np.dstack([frame, alpha_u8])
+                    warped_rgba = cv2.warpPerspective(
+                        fg_rgba,
+                        h_mat,
+                        (w, h),
+                        flags=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE,
+                    )
+                    w_alpha = warped_rgba[:, :, 3:4].astype(np.float32) * (1.0 / 255.0)
+                    frame = np.clip(
+                        warped_rgba[:, :, :3].astype(np.float32) * w_alpha + bg_clean * (1.0 - w_alpha),
+                        0,
+                        255,
+                    ).astype(np.uint8)
+                else:
+                    frame = cv2.warpPerspective(
+                        frame,
+                        h_mat,
+                        (w, h),
+                        flags=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REFLECT_101,
+                    )
 
-                    if req.hq_enhance:
-                        frame = _enhance_face_gfpgan(frame, info["face_box"])
-
-                    # Natural blink every ~3.2s (frames 76..80 of 80-frame cycle)
-                    cycle = frame_idx % 80
-                    if 76 <= cycle <= 79:
-                        blink_strength = [0.45, 0.95, 0.75, 0.3][cycle - 76]
-                        _apply_natural_blink(frame, eyes, blink_strength)
-
-                    # Gentle micro-breathing sway (+/- 1.2px smooth sine)
-                    dx = 1.1 * np.sin(2.0 * np.pi * frame_idx / 110.0)
-                    dy = 0.8 * np.cos(2.0 * np.pi * frame_idx / 75.0)
-                    M = np.float32([[1, 0, dx], [0, 1, dy]])
-                    frame = cv2.warpAffine(frame, M, (w, h), borderMode=cv2.BORDER_REFLECT_101)
-
-                    if proc.stdin:
-                        proc.stdin.write(frame.tobytes())
+                if proc.stdin:
+                    proc.stdin.write(frame.tobytes())
 
             if proc.stdin:
                 proc.stdin.close()
@@ -855,8 +1150,22 @@ def avatar_render(req: AvatarRenderRequest):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
         if is_tmp_wav and tmp_wav and os.path.exists(tmp_wav):
-            os.remove(tmp_wav)
+            try:
+                os.remove(tmp_wav)
+            except OSError:
+                pass
 
 
 def get_yolov8():
@@ -905,7 +1214,8 @@ def vision_detect(req: VisionDetectRequest):
         h, w = img.shape[:2]
         scale = min(640.0 / float(w), 640.0 / float(h))
         nw, nh = int(round(w * scale)), int(round(h * scale))
-        resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+        resized = cv2.resize(img, (nw, nh), interpolation=interpolation)
         canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
         dw, dh = (640 - nw) // 2, (640 - nh) // 2
         canvas[dh : dh + nh, dw : dw + nw] = resized
@@ -933,7 +1243,10 @@ def vision_detect(req: VisionDetectRequest):
                 y1 = (cy - bh * 0.5 - dh) / scale
                 boxes.append([float(x1), float(y1), float(bw / scale), float(bh / scale)])
 
-            idxs = cv2.dnn.NMSBoxes(boxes, scores.tolist(), conf_th, float(req.iou_threshold))
+            # A person box can overlap an item. Suppress duplicates within each class.
+            idxs = cv2.dnn.NMSBoxesBatched(
+                boxes, scores.tolist(), cls_ids.tolist(), conf_th, float(req.iou_threshold)
+            )
             if len(idxs) > 0:
                 for i in idxs.flatten():
                     cid = int(cls_ids[i])
@@ -968,8 +1281,6 @@ def vision_detect(req: VisionDetectRequest):
 
         objects.sort(key=lambda o: (o["isPerson"], -o["heldScore"], -o["confidence"]))
         held_objects = [o for o in objects if not o["isPerson"] and not o["isBackgroundFurniture"]]
-        if not held_objects:
-            held_objects = [o for o in objects if not o["isPerson"]]
 
         return {
             "ok": True,
@@ -987,8 +1298,10 @@ def vision_detect(req: VisionDetectRequest):
 if __name__ == "__main__":
     import uvicorn
 
-    # Pre-warm faster-whisper and YOLOv8s ONNX in background for zero cold-start latency
+    # Pre-warm faster-whisper, YOLOv8s, Wav2Lip-GAN, and MODNet ONNX in background for zero cold-start latency
     threading.Thread(target=lambda: get_whisper(), daemon=True).start()
     threading.Thread(target=lambda: get_yolov8(), daemon=True).start()
+    threading.Thread(target=lambda: get_wav2lip(), daemon=True).start()
+    threading.Thread(target=lambda: get_modnet(), daemon=True).start()
     port = int(os.environ.get("LOCAL_VOICE_PORT", "8787"))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

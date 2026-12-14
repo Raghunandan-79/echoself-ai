@@ -8,6 +8,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       avatarId?: string;
+      preview?: boolean;
+      cloudVoice?: boolean;
       prompt?: string;
       speakVerbatim?: boolean;
       speed?: number;
@@ -17,7 +19,7 @@ export async function POST(req: NextRequest) {
 
     const avatarId = (body.avatarId || "").trim();
     const prompt = (body.prompt || "").trim();
-    if (!avatarId || !prompt) {
+    if (!avatarId || (!prompt && body.preview !== true)) {
       return NextResponse.json(
         { ok: false, error: "avatarId and prompt are required." },
         { status: 400 },
@@ -27,6 +29,14 @@ export async function POST(req: NextRequest) {
     const avatar = getAvatar(avatarId);
     if (!avatar) {
       return NextResponse.json({ ok: false, error: "Avatar not found." }, { status: 404 });
+    }
+
+    if (body.preview === true) {
+      const text = `Hi, I'm ${avatar.name}. Can you hear me clearly?`;
+      const sample = await synthesizeAvatarSpeechAndVideo({
+        avatar, text, renderVideo: false, cloudVoice: body.cloudVoice === true,
+      });
+      return NextResponse.json({ text, audioUrl: sample.audioUrl });
     }
 
     let spokenText = prompt;
@@ -76,6 +86,7 @@ export async function POST(req: NextRequest) {
       mode: "prompt_lipsync",
       text: spokenText,
       audioUrl: media.audioUrl,
+      speechCues: media.speechCues,
       videoUrl: media.videoUrl,
       ttsLatencyMs: media.ttsLatencyMs,
       lipSyncLatencyMs: media.lipSyncLatencyMs,
@@ -86,6 +97,7 @@ export async function POST(req: NextRequest) {
       ok: true,
       text: spokenText,
       audioUrl: media.audioUrl,
+      speechCues: media.speechCues,
       videoUrl: media.videoUrl,
       ttsLatencyMs: media.ttsLatencyMs,
       lipSyncLatencyMs: media.lipSyncLatencyMs,
