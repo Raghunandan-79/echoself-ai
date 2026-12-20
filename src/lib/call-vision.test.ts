@@ -19,6 +19,12 @@ test("casual references and math questions do not attach a webcam frame", () => 
   expect(needsCallCamera("What color is it?", "Tell me about Mars")).toBe(false);
 });
 
+test("a camera timetable can inform counselling without taking the one-line object path", () => {
+  expect(needsCallCamera("Can you help me plan my week around this timetable?")).toBe(true);
+  expect(needsCallCamera("I keep falling behind in two subjects.")).toBe(false);
+  expect(asksForObjectLabel("I'm holding this timetable. Help me plan my week.")).toBe(false);
+});
+
 function detection(label: string, confidence: number, flags: Partial<YoloDetectedObject> = {}): YoloDetectedObject {
   return { label, confidence, isPerson: false, boxNorm: [0.2, 0.2, 0.4, 0.6], ...flags };
 }

@@ -6,6 +6,8 @@ const engine = (process.env.LOCAL_VOICE_URL || "http://127.0.0.1:8787").replace(
 export async function GET(req: NextRequest) {
   const companion = req.nextUrl.searchParams.get("companion");
   const audio = req.nextUrl.searchParams.get("audio") ?? "";
+  const requested = req.nextUrl.searchParams.get("format");
+  const format = requested === "av" || requested === "video" ? requested : "sheet";
   if (!["meera", "kabir"].includes(companion ?? "") || !/^av_audio_\d+_[a-f0-9]{6}\.(wav|mp3)$/.test(audio)) {
     return new Response(null, { status: 400 });
   }
@@ -15,12 +17,18 @@ export async function GET(req: NextRequest) {
     const result = await fetch(`${engine}/avatar/mouth`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ companion, audio }),
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(4500)]),
+      body: JSON.stringify({ companion, audio, format }),
+      signal: AbortSignal.any([req.signal, AbortSignal.timeout(format === "sheet" ? 4500 : 30000)]),
       cache: "no-store",
     });
+    if (format !== "sheet" && result.ok && result.headers.get("Content-Type")?.startsWith("video/mp4")
+        && (format === "video" || result.headers.get("X-Avatar-Audio") === "1")) {
+      return new Response(result.body, { headers: {
+        "Content-Type": "video/mp4", "Cache-Control": "private, no-store",
+      } });
+    }
     const count = Number(result.headers.get("X-Frames"));
-    if (result.ok && count > 0 && count <= 500) {
+    if (format === "sheet" && result.ok && count > 0 && count <= 500) {
       return new Response(result.body, { headers: {
         "Content-Type": "image/jpeg", "Cache-Control": "private, no-store", "X-Frames": String(count),
       } });

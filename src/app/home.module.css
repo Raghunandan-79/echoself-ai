@@ -1,0 +1,35 @@
+.page {min-height:100dvh;background:#0b1414;color:#eff9f6}
+.top {border-bottom:1px solid #263836}
+.top nav,.content {width:min(1120px,92%);margin:auto}
+.top nav,.top a,.heading,.text a {display:flex;align-items:center}
+.top nav {min-height:76px;gap:28px}
+.top a {gap:9px;font-size:14px;color:#cee3dc}
+.top .brand {margin-right:auto;font-size:24px;font-weight:680;letter-spacing:-.05em;color:white}
+.brand svg {color:#97efcd}
+.account {border:1px solid #3a524d;border-radius:25px;padding:9px 15px;overflow-wrap:anywhere;max-width:35%}
+.top a:hover {color:#9bf1ce}
+.content {padding:clamp(26px,4vw,52px) 0 50px}
+.page h1 {font-size:clamp(30px,4vw,44px);letter-spacing:-.045em;font-weight:600;line-height:1.15;margin-bottom:24px}
+.feature {position:relative;background:#143e36;border:1px solid #346356;border-radius:22px;overflow:hidden}
+.campus {position:absolute;width:44%;right:2%;bottom:0;max-height:95%;color:#8adaba}
+.text {position:relative;width:58%;padding:clamp(25px,3.5vw,42px)}
+.text span {color:#9ceecf;font-size:13px;letter-spacing:.09em;text-transform:uppercase;font-weight:650}
+.page h2 {font-size:clamp(23px,2.7vw,32px);font-weight:580;line-height:1.22;letter-spacing:-.035em;overflow-wrap:anywhere}
+.text h2 {margin:10px 0}
+.text p {color:#c8e3da;line-height:1.55;max-width:450px}
+.text a {width:fit-content;gap:15px;border-radius:12px;padding:13px 19px;background:#a3f2d5;color:#09281e;font-weight:650;font-size:15px;margin-top:24px}
+.text a:hover {background:#c2ffe7}
+.track {display:flex;gap:5px;margin-top:12px;max-width:345px}
+.track i {height:5px;flex:1;border-radius:4px;background:#386259}
+.track i[data-done=true] {background:#a3f2d5}
+.heading {justify-content:space-between;margin:36px 0 18px}
+.heading h2 {font-size:24px}
+.heading span,.grid p {font-size:14px;color:#abc2bc}
+.grid {display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid a {display:grid;grid-template-columns:auto 1fr auto;align-items:start;gap:18px;padding:25px;background:#111f1e;border:1px solid #283d38;border-radius:16px}
+.grid a:hover {background:#162b28;border-color:#588979}
+.grid svg:last-child {color:#92b3a9}
+.grid h3 {font-size:19px;font-weight:600;line-height:1.3;letter-spacing:-.02em;margin-bottom:5px}
+.page a:focus-visible {outline:3px solid #a3f2d5;outline-offset:3px}
+@media(max-width:760px){.grid{grid-template-columns:1fr}.grid a{padding:19px;gap:13px}.top nav{gap:14px;min-height:64px}.top .brand{font-size:20px}.text{width:70%}.campus{width:40%;right:-6%}.account{padding:7px 10px}}
+@media(max-width:560px){.campus{display:none}.text{width:100%}.heading span,.review svg,.account svg{display:none}.top nav{gap:10px}.top a{font-size:12px}.top .brand{gap:5px;font-size:18px}.brand svg{width:24px}.account{max-width:31%}.heading{margin:26px 0 14px}}

@@ -1,17 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, AudioLines, Check, Mic, MicOff, PhoneOff, RotateCcw, Video, Volume2, X } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, Mic, MicOff, PhoneOff, RotateCcw, Video, VideoOff, Volume2, X } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Avatar3DViewer, inferAvatarExpression } from "./Avatar3DViewer";
 import { portraitUrl } from "@/lib/avatar-presets";
 import { speakOnDevice } from "@/lib/device-speech";
+import { listVisionCameras } from "@/lib/vision-camera";
 import type { AvatarProfile, SpeechCue } from "@/lib/types";
 import styles from "./VisionRoom.module.css";
 
 interface RoomProps {
   avatar?: AvatarProfile;
   camera: RefObject<HTMLVideoElement | null>;
+  cameraOn: boolean;
+  cameraStarting: boolean;
+  cameraError: string;
+  toggleCamera: (cameraId: string) => void;
   turn: { reply: string; user: string };
   avatars: AvatarProfile[];
   selectAvatar: (id: string) => void;
@@ -29,7 +34,7 @@ interface RoomProps {
   cloudVoice: boolean;
   setCloudVoice: (enabled: boolean) => void;
   replay: () => void;
-  start: () => void;
+  start: (enableCamera: boolean, cameraId: string) => void;
   stop: () => void;
   finish: (failed: boolean) => void;
 }
@@ -108,9 +113,40 @@ function VoiceTest({ avatar, cloud, disabled }: { avatar: AvatarProfile; cloud: 
 }
 
 export default function VisionRoom({
-  avatar, camera, turn, avatars, selectAvatar, active, connecting, muted, toggleMute, level,
+  avatar, camera, cameraOn, cameraStarting, cameraError, toggleCamera, turn, avatars, selectAvatar, active, connecting, muted, toggleMute, level,
   error, state, status, audio, speechCues, devicePulse, cloudVoice, setCloudVoice, replay, start, stop, finish,
 }: RoomProps) {
+  const [enableCamera, setEnableCamera] = useState(false);
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [cameraId, setCameraId] = useState("");
+  useEffect(() => {
+    const media = navigator.mediaDevices;
+    let mounted = true;
+    const refresh = async () => {
+      const available = await listVisionCameras(media);
+      if (mounted) setCameras(available.filter(device => device.deviceId));
+    };
+    void refresh();
+    media?.addEventListener("devicechange", refresh);
+    return () => {
+      mounted = false;
+      media?.removeEventListener("devicechange", refresh);
+    };
+  }, [cameraOn, cameraStarting]);
+
+  const selectedCamera = cameras.some(device => device.deviceId === cameraId) ? cameraId : "";
+  const cameraPicker = (
+    <label className={styles.cameraSource}>
+      <span>Camera source</span>
+      <select value={selectedCamera} onChange={event => setCameraId(event.target.value)}
+        disabled={cameraOn || cameraStarting || connecting}>
+        <option value="">Browser default</option>
+        {cameras.map((device, index) => (
+          <option key={device.deviceId} value={device.deviceId}>{device.label || `Camera ${index + 1}`}</option>
+        ))}
+      </select>
+    </label>
+  );
   const speaking = active && state === "SPEAKING";
   const busy = state === "PROCESSING";
   const pose = active && state === "IDLE" && !muted ? "LISTENING" : state;
@@ -122,18 +158,18 @@ export default function VisionRoom({
       <header className={styles.header}>
         <Link href="/" onClick={stop}><ArrowLeft size={18}/> Companions</Link>
         <span className={styles.brand}><AudioLines size={24}/> EchoSelf</span>
-        {active ? <span className={styles.clock}><i/> <Elapsed/></span> : <span className={styles.mode}>Video call</span>}
+        {active ? <span className={styles.clock}><i/> <Elapsed/></span> : <span className={styles.mode}>Listening session</span>}
       </header>
       {!avatar ? <p className={styles.loading} role="status">{error || "Loading companions..."}</p>
       : !active ? (
         <section className={styles.lobby}>
           <div className={styles.photo}>
             <img key={avatar.id} src={portraitUrl(avatar)} alt={avatar.name} />
-            <span><Video size={16}/> AI companion</span>
+            <span><AudioLines size={16}/> AI listening companion</span>
           </div>
           <div className={styles.setup}>
-            <h1>Call {avatar.name}</h1>
-            <p>Talk naturally or show {avatar.name} something on camera.</p>
+            <h1>Talk with {avatar.name}</h1>
+            <p>Take your time and share what’s on your mind. {avatar.name} listens and helps you reflect.</p>
             <div className={styles.choices} aria-label="Choose companion">
               {avatars.map(item => (
                 <button key={item.id} disabled={connecting} aria-pressed={item.id === avatar.id} onClick={() => selectAvatar(item.id)}>
@@ -151,12 +187,21 @@ export default function VisionRoom({
               </select>
               {!connecting && <VoiceTest key={avatar.id + String(cloudVoice)} avatar={avatar} cloud={cloudVoice} disabled={connecting}/>}
             </div>
+            <label className={styles.cameraChoice}>
+              <input type="checkbox" checked={enableCamera} disabled={connecting}
+                onChange={event => setEnableCamera(event.target.checked)} />
+              Use my camera for visual questions
+            </label>
+            {enableCamera && cameraPicker}
             {error && <p className={styles.error} role="alert">{error}</p>}
             {connecting ? <button className={styles.join} onClick={stop}><X size={19}/> Cancel connection</button>
-            : <button className={styles.join} onClick={start}><Video size={20}/> Start video call</button>}
+            : <button className={styles.join} onClick={() => start(enableCamera, selectedCamera)}>
+                {enableCamera ? <Video size={20}/> : <Mic size={20}/>} Start conversation
+              </button>}
             <p className={styles.privacy}>
-              {connecting ? "Allow camera and microphone access in your browser to join."
-                : "When you speak, EchoSelf processes a microphone clip and sends camera snapshots to DGX for visual questions."}
+              {connecting ? enableCamera ? "Allow microphone and camera access in your browser." : "Allow microphone access in your browser."
+                : "EchoSelf is for listening and reflection. For professional care, speak to a qualified counsellor. Your transcript is saved on this workstation, and DGX receives text to generate replies."}
+              {!connecting && enableCamera && " DGX receives camera snapshots for visual questions."}
               {cloudVoice && " DGX receives reply text for speech synthesis."}
             </p>
           </div>
@@ -169,14 +214,15 @@ export default function VisionRoom({
           </div>
           <div className={styles.panels}>
             <div className={styles.tile}>
-              <video ref={camera} className={styles.camera} autoPlay playsInline muted aria-label="Your camera" />
+              {cameraOn ? <video ref={camera} className={styles.camera} autoPlay playsInline muted aria-label="Your camera" />
+                : <div className={styles.cameraOff}><VideoOff size={25} /> {cameraStarting ? "Waiting for camera…" : "Camera off"}</div>}
               <span className={styles.tag}>You
                 {muted ? <MicOff size={15}/> : <span className={styles.meter}><i style={{width: level + "%"}}/></span>}
               </span>
             </div>
             <div className={styles.tile} data-speaking={speaking}>
               <div className={styles.full}>
-                <Avatar3DViewer compact avatarName={avatar.name} photoUrl={portraitUrl(avatar)}
+                <Avatar3DViewer compact renderedSpeech avatarName={avatar.name} photoUrl={portraitUrl(avatar)}
                   landmarks={avatar.landmarks} state={pose} devicePulse={devicePulse}
                   expression={inferAvatarExpression(pose, turn.reply, turn.user)}
                   speechCues={speechCues} audioUrl={speaking ? audio : null}
@@ -188,12 +234,18 @@ export default function VisionRoom({
           </div>
           <div className={styles.caption}>
             <div aria-live="polite">
+              {cameraError && <p className={styles.error}>{cameraError}</p>}
               {error && <p className={styles.error}>{error}</p>}
-              {turn.reply ? <p><strong>{avatar.name}</strong> {turn.reply}</p> : !error && <p>Ask a question to see {avatar.name}'s reply here.</p>}
+              {turn.reply ? <p><strong>{avatar.name}</strong> {turn.reply}</p> : !error && <p>Speak when you’re ready.</p>}
             </div>
             {turn.reply && <button disabled={busy || speaking} onClick={replay}><RotateCcw size={16}/> Replay</button>}
           </div>
           <div className={styles.actions}>
+            {cameraPicker}
+            <button type="button" onClick={() => toggleCamera(selectedCamera)} aria-pressed={cameraOn}>
+              {cameraOn ? <VideoOff size={19}/> : <Video size={19}/>}
+              {cameraStarting ? "Cancel camera" : cameraOn ? "Turn camera off" : "Turn camera on"}
+            </button>
             <button onClick={toggleMute} aria-pressed={muted}>
               {muted ? <MicOff size={19}/> : <Mic size={19}/>}{muted ? "Unmute" : "Mute"}
             </button>

@@ -5,7 +5,7 @@ export const presets: AvatarProfile[] = [
   {
     id: "preset_meera", name: "Meera", photoFileName: "meera.png",
     voiceId: "local_win_zira", voiceLabel: "Microsoft Zira", speakingSpeed: 1.05,
-    personalityPrompt: "Speak warmly and clearly. Acknowledge feelings when relevant and give one concrete example when explaining something.",
+    personalityPrompt: "Meera is gentle and reflective. Help the student put a feeling into words and leave room for them to continue.",
     approved: true, faceDetected: true, createdAt: "2026-12-12T00:00:00Z",
     landmarks: {
       width: 1254, height: 1254, bbox: [412, 323, 470, 605], faceBox: [412, 323, 470, 605],
@@ -16,7 +16,7 @@ export const presets: AvatarProfile[] = [
   {
     id: "preset_kabir", name: "Kabir", photoFileName: "kabir.png",
     voiceId: "local_win_david", voiceLabel: "Microsoft David", speakingSpeed: 1.05,
-    personalityPrompt: "Be an upbeat, practical tutor. Lead with the answer, explain it briefly, and celebrate progress without exaggerating.",
+    personalityPrompt: "Kabir is calm and grounded. Help the student untangle what happened and what feels most important to them.",
     approved: true, faceDetected: true, createdAt: "2026-12-12T00:00:00Z",
     landmarks: {
       width: 1254, height: 1254, bbox: [411, 301, 475, 612], faceBox: [411, 301, 475, 612],

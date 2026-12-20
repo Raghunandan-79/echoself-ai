@@ -29,3 +29,24 @@ class MouthFrames(unittest.TestCase):
             grey, _, high, _, _ = mouth.detail_bank(name)
             self.assertEqual(grey.shape, (32, 64, 96))
             self.assertEqual(np.shape(high), (32, 128, 256, 3))
+
+    def test_brief_consonant_closure_uses_the_neural_pose(self):
+        activity = np.array([0, .05, 0, .04, 0, 0, .07, 0])
+        np.testing.assert_array_equal(mouth.speech_activity(activity),
+                                      [False, True, True, True, False, False, True, False])
+
+    def test_restoration_does_not_put_reference_teeth_in_a_closed_mouth(self):
+        bank = mouth.detail_bank("kabir")
+        grey = np.full((1, 64, 96), 100, dtype=np.uint8)
+        grey[0, 31:37, 35:61] = 235
+        features = grey[:, 21:48:2, 17:79:2].astype(np.float32)
+        high = np.full((1, 128, 256, 3), 100, dtype=np.uint8)
+        high[0, 48:70, 80:176] = 235
+        predicted = np.full((64, 96, 3), 100, dtype=np.uint8)
+        predicted[31:37, 35:61] = 30
+        with (
+            patch.object(mouth, "detail_bank", return_value=(grey, features, high, *bank[3:])),
+            patch.object(mouth.cv2, "calcOpticalFlowFarneback", return_value=np.zeros((64, 96, 2), np.float32)),
+        ):
+            frame, = mouth.restore_tiles("kabir", [predicted])
+        self.assertLess(frame[60, 126].max(), 40)

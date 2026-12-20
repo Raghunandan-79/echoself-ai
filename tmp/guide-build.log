@@ -1,0 +1,21 @@
+Γû▓ Next.js 16.5.1 (Turbopack)
+- Environments: .env.local
+Γ£ô Running next.config.ts took 51ms
+
+  Creating an optimized production build ...
+Γ£ô Compiled successfully in 3.9s
+  Running TypeScript ...
+  Finished TypeScript in 1165ms ...
+  Collecting page data using 11 workers ...
+  Generating static pages using 11 workers (0/27) ...
+  Generating static pages using 11 workers (6/27) 
+  Generating static pages using 11 workers (13/27) 
+Error occurred prerendering page "/_not-found". Read more: https://nextjs.org/docs/messages/prerender-error
+Error: EPERM: operation not permitted, mkdir 'C:\Users\Raghu\Documents\projects\echoself-ai-project\.next\server\app\_not-found.segments\_not-found'
+    at ignore-listed frames {
+  errno: -4048,
+  code: 'EPERM',
+  syscall: 'mkdir',
+  path: 'C:\\Users\\Raghu\\Documents\\projects\\echoself-ai-project\\.next\\server\\app\\_not-found.segments\\_not-found'
+}
+Export encountered an error on /_not-found/page: /_not-found, exiting the build.

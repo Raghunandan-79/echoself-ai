@@ -61,6 +61,22 @@ export const easeTime = (seconds: number, tau: number) => 1 - Math.exp(-seconds 
 
 export const speechFramesPerSecond = 25;
 
+export const speechEnvelopeFramesPerSecond = 50;
+
+export function speechEnvelope(samples: Float32Array, sampleRate: number) {
+  const frameSize = Math.max(1, Math.round(sampleRate / speechEnvelopeFramesPerSecond));
+  const frames = new Float32Array(Math.ceil(samples.length / frameSize));
+  for (let frame = 0; frame < frames.length; frame++) {
+    const start = frame * frameSize;
+    const end = Math.min(samples.length, start + frameSize);
+    let power = 0;
+    for (let i = start; i < end; i++) power += samples[i] * samples[i];
+    const rms = Math.sqrt(power / (end - start));
+    frames[frame] = rms < .004 ? 0 : Math.min(.86, Math.log1p((rms - .004) * 28) / 2.1);
+  }
+  return frames;
+}
+
 export function audibleMediaTime(mediaTime: number, rate: number, context?: Pick<AudioContext, "state" | "baseLatency" | "outputLatency">) {
   if (context?.state !== "running") return mediaTime;
   const latency = (context.baseLatency || 0) + (context.outputLatency || 0);

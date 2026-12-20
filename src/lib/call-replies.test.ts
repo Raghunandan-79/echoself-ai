@@ -21,6 +21,23 @@ test("a nearly exhausted reply budget skips the model catalog", async () => {
   expect(result.error).toBe("HTTP 503");
 });
 
+test("an empty live text response retries the configured text model directly", async () => {
+  const attempts: Array<{ model: string; timeoutMs?: number }> = [];
+  const defaultText = process.env.DGX_DEFAULT_MODEL || "llama3.1:8b";
+  const fast = "test-fast-call-model";
+  const result = await requestCallReply({model: fast, messages: [], timeoutMs: 9000}, false,
+    async ({model, timeoutMs}) => {
+      attempts.push({model, timeoutMs});
+      return model === fast
+        ? {model, ok: true, content: "", latencyMs: 1200}
+        : {model, ok: true, content: "That sounds like a lot to carry.", latencyMs: 600};
+    },
+    async () => { throw Error("text fallback should not wait for the catalog"); });
+  expect(attempts.map(call => call.model)).toEqual([fast, defaultText]);
+  expect(attempts[1].timeoutMs).toBeLessThanOrEqual(7800);
+  expect(result.content).toBe("That sounds like a lot to carry.");
+});
+
 test("detector scores stay out of replies while ordinary percentages remain", () => {
   expect(spokenReply("I see a phone (80% confidence).")).toBe("I see a phone.");
   expect(spokenReply("Battery is 80%.")).toBe("Battery is 80%.");

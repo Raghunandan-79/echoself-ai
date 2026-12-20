@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "EchoSelf Studio — Private AI Voice Cloning & Audio Creator",
+  title: "EchoSelf - Academic Platform",
   description:
-    "Chat or video call with Meera and Kabir, manage voices and record voiceovers.",
+    "Plan your studies, develop projects, explore career paths and manage faculty reviews.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -10,6 +10,7 @@ import {
   retrieveRelevantMemories,
 } from "@/lib/avatar-store";
 import { getUploadsDir } from "@/lib/db";
+import { activeListeningPrompt, requestsSavedCounsellingContext } from "@/lib/active-listening";
 import { callIssue, callModelPlan, requestCallReply, spokenReply } from "@/lib/call-replies";
 import { asksForObjectLabel, asksOnlyForHeldObject, firstVisualSentence, localObjectReply, needsCallCamera } from "@/lib/call-vision";
 import { type ChatContentPart, transcribeDgxStt } from "@/lib/dgx";
@@ -135,8 +136,10 @@ export async function POST(req: NextRequest) {
           createdAt: new Date().toISOString(),
         });
 
-    // Retrieve personal memories strictly without fabrication
-    const relevantMemories = retrieveRelevantMemories(effectiveText, 5);
+    // Counselling turns use the transcript by default. Saved personal notes are opt-in per request.
+    const relevantMemories = !proactiveCheck && requestsSavedCounsellingContext(userText)
+      ? retrieveRelevantMemories(userText, 5)
+      : [];
     const memoryContext =
       relevantMemories.length > 0
         ? relevantMemories
@@ -165,26 +168,28 @@ export async function POST(req: NextRequest) {
     const plan = callModelPlan(effectiveText, hasCameraFrame, live, preferredModel);
 
     const systemPrompt = [
-      `You are ${avatar.name}, a smart, observant, and friendly live video-call AI companion.`,
-      avatar.personalityPrompt,
+      activeListeningPrompt(avatar.name, avatar.personalityPrompt),
       "",
       hasCameraFrame
         ? [
             "LIVE CAMERA VISION ACTIVE:",
             "- Use the current webcam frame as evidence. Earlier camera replies describe earlier frames.",
-            "- Answer only the visual question asked. Mention clothing, appearance, signs, or the background only when the user asks about them.",
+            "- If the student shows a timetable or assignment, describe only legible details that help with the concern. Ask what is unclear before guessing.",
+            "- Use visual details relevant to the student's question. Mention clothing, appearance, signs, or the background only when asked about them.",
             "- For 'what am I holding', focus on the item visibly in the person's hand.",
             heldObjectOnly ? "- Give exactly one short sentence that names the held item or asks for a clearer view. Leave out the rest of the scene." : "",
             "- For questions about text, brands, or details, describe only what is legible or visible.",
             "- If the item is unclear or out of frame, briefly ask the user to hold it closer or turn it toward the camera.",
-            "- Keep replies concise and natural (1–2 crisp spoken sentences, plain text only).",
+            "- Keep visual replies concise and useful for the student's question.",
           ].join("\n")
-        : "Be a warm, natural conversational assistant in 1–2 crisp sentences. Do NOT interview the user.",
+        : "",
       "",
       "MEMORY & STYLE RULES:",
       "- Ground personal memory claims ONLY in the Personal Memories listed below; never fabricate memories.",
       "- Address the latest request. Leave out unrelated observations from past camera turns.",
-      "- Plain speakable text only (no markdown bullets, asterisks, or emojis).",
+      live
+        ? "- Speak in 1 to 3 short sentences, using plain text with no markdown or emojis."
+        : "- Keep the answer concise. Use plain text with no markdown or emojis.",
       "",
       "Personal Memories:",
       memoryContext,

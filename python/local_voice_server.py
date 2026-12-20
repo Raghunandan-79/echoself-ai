@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 import soundfile as sf
@@ -858,18 +858,19 @@ def _apply_brow_smile_micro_warp_fast(
 class MouthRequest(BaseModel):
     companion: str
     audio: str
+    format: Literal["sheet", "video", "av"] = "sheet"
 
 
 @app.post("/avatar/mouth")
 def avatar_mouth(req: MouthRequest):
-    """Generate only mouth frames. The browser animates the rest of the face."""
+    """Generate a portrait video or a sheet of mouth animation frames."""
     import re
     from pathlib import Path
-    from fastapi.responses import Response
+    from fastapi.responses import Response, StreamingResponse
     if __package__:
-        from .live_mouth import PORTRAITS, render_sheet
+        from .live_mouth import MAX_SPEECH_SECONDS, PORTRAITS, render_sheet, render_speech_video
     else:
-        from live_mouth import PORTRAITS, render_sheet
+        from live_mouth import MAX_SPEECH_SECONDS, PORTRAITS, render_sheet, render_speech_video
 
     if req.companion not in PORTRAITS or not re.fullmatch(r"av_audio_[0-9]+_[0-9a-f]{6}\.(wav|mp3)", req.audio):
         raise HTTPException(status_code=400, detail="Invalid speech clip")
@@ -877,12 +878,34 @@ def avatar_mouth(req: MouthRequest):
     audio = uploads / req.audio
     if not audio.is_file() or audio.resolve().parent != uploads.resolve():
         raise HTTPException(status_code=404, detail="Speech clip missing")
+    if req.format in ("video", "av"):
+        if _avatar_lock.locked():
+            raise HTTPException(status_code=503, detail="Renderer busy")
+        with_audio = req.format == "av"
+        if with_audio:
+            try:
+                duration = sf.info(str(audio)).duration
+            except (ValueError, OSError, RuntimeError) as exc:
+                raise HTTPException(status_code=422, detail="Unable to read speech clip") from exc
+            if not 0 < duration <= MAX_SPEECH_SECONDS:
+                raise HTTPException(status_code=422, detail="Speech clip exceeds video limit")
+
+        def stream():
+            if not _avatar_lock.acquire(blocking=False):
+                return
+            try:
+                yield from render_speech_video(get_wav2lip(), req.companion, audio, with_audio=with_audio)
+            finally:
+                _avatar_lock.release()
+
+        headers = {"X-Avatar-Audio": "1"} if with_audio else None
+        return StreamingResponse(stream(), media_type="video/mp4", headers=headers)
     if not _avatar_lock.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Renderer busy")
     try:
         sheet, count = render_sheet(get_wav2lip(), req.companion, audio)
         return Response(content=sheet, media_type="image/jpeg", headers={"X-Frames": str(count)})
-    except (ValueError, subprocess.SubprocessError) as exc:
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(status_code=422, detail="Unable to animate this clip") from exc
     finally:
         _avatar_lock.release()

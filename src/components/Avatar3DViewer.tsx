@@ -3,7 +3,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { acousticMouth, audibleMediaTime, easeTime, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, speechEnvelope, speechEnvelopeFramesPerSecond, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
+import { createPortraitCanvas } from "@/lib/portrait-canvas";
+import { startReplyPlayback } from "@/lib/reply-video";
 import type { AvatarLandmarks, SpeechCue } from "@/lib/types";
 
 export type Avatar3DStyle = "photo3d" | "animated";
@@ -176,6 +178,7 @@ const EXPRESSION_PROFILES: Record<AvatarExpression, ExpressionProfile> = {
 interface Avatar3DViewerProps {
   devicePulse?: React.RefObject<{ at: number; cues: SpeechCue[] }>;
   compact?: boolean;
+  renderedSpeech?: boolean;
   onPlaybackError?: () => void;
   avatarName: string;
   photoUrl: string;
@@ -195,6 +198,7 @@ interface Avatar3DViewerProps {
 export function Avatar3DViewer({
   devicePulse,
   compact = false,
+  renderedSpeech = false,
   onPlaybackError,
   avatarName,
   photoUrl,
@@ -212,12 +216,17 @@ export function Avatar3DViewer({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const liveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const replyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const playReplyRef = useRef<(() => void) | null>(null);
+  const playbackCallbacks = useRef({ onSpeakingChange, onPlaybackError });
+  playbackCallbacks.current = { onSpeakingChange, onPlaybackError };
   const analyserRef = useRef<AnalyserNode | null>(null);
   const liveAnalyserRef = useRef<AnalyserNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const headGroupRef = useRef<THREE.Group | null>(null);
   const companion = /^\/avatars\/(kabir|meera)\.png$/.exec(photoUrl)?.[1];
   const neural = useRef<{ texture: THREE.Texture; count: number } | null>(null);
+  const audioEnvelope = useRef<Float32Array | null>(null);
   const cuesRef = useRef(speechCues);
   const pulseRef = useRef(devicePulse);
   pulseRef.current = devicePulse;
@@ -230,6 +239,7 @@ export function Avatar3DViewer({
   const [exportingGlb, setExportingGlb] = useState(false);
   const [glbNote, setGlbNote] = useState<string | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [videoPlaying, setVideoPlaying] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [staticPhoto, setStaticPhoto] = useState(false);
   const [exprMenuOpen, setExprMenuOpen] = useState(false);
@@ -237,6 +247,7 @@ export function Avatar3DViewer({
   const activeExprMode = onExpressionModeChange ? expressionMode : localExprMode;
   const resolvedExpr: AvatarExpression =
     activeExprMode === "auto" ? expression : activeExprMode;
+  const replyUrl = state === "INTERRUPTED" ? null : audioUrl;
   exprRef.current = resolvedExpr;
   const orbitRef = useRef({ targetYaw: 0, targetPitch: 0, dragging: false, lastX: 0, lastY: 0 });
 
@@ -247,8 +258,8 @@ export function Avatar3DViewer({
     let disposed = false;
     let frameId = 0;
 
-    const width = Math.max(260, container.clientWidth);
-    const height = Math.max(260, container.clientHeight);
+    const width = container.clientWidth || 260;
+    const height = container.clientHeight || 260;
     const viewAspect = width / height;
 
     const scene = new THREE.Scene();
@@ -258,20 +269,56 @@ export function Avatar3DViewer({
     const camera = new THREE.PerspectiveCamera(fov, viewAspect, 0.1, 50);
     camera.position.set(0, 0.06, 3.25);
 
-    let renderer: THREE.WebGLRenderer;
+    let renderer: THREE.WebGLRenderer | null = null;
+    let fallbackCanvas: HTMLCanvasElement | null = null;
+    let fallbackAttempted = false;
+    let paintPortrait: ReturnType<typeof createPortraitCanvas> = null;
+    let photoImage: HTMLImageElement | null = null;
+    let portraitEyes: [number, number][] = [];
+    let pixelWidth = width;
+    let pixelHeight = height;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+    const startCanvasFallback = () => {
+      if (disposed || fallbackAttempted) return;
+      fallbackAttempted = true;
+      const canvas = document.createElement("canvas");
+      paintPortrait = createPortraitCanvas(canvas);
+      if (!paintPortrait) {
+        container.replaceChildren();
+        setStaticPhoto(true);
+        return;
+      }
+      fallbackCanvas = canvas;
+      canvas.style.cssText = "width:100%;height:100%;object-fit:cover;display:block";
+      canvas.width = Math.round(pixelWidth * pixelRatio);
+      canvas.height = Math.round(pixelHeight * pixelRatio);
+      container.replaceChildren(canvas);
+    };
+    const handleContextLoss = (event: Event) => {
+      event.preventDefault();
+      startCanvasFallback();
+    };
+
+    setStaticPhoto(true);
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("webgl2", { antialias: true });
+      if (context) {
+        renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true });
+        canvas.style.cssText = "width:100%;height:100%;object-fit:cover;display:block";
+        renderer.setPixelRatio(pixelRatio);
+        renderer.setSize(width, height, false);
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.debug.onShaderError = startCanvasFallback;
+        canvas.addEventListener("webglcontextlost", handleContextLoss);
+        container.replaceChildren(canvas);
+      } else {
+        startCanvasFallback();
+      }
     } catch {
-      setStaticPhoto(true);
-      return;
+      startCanvasFallback();
     }
-    setStaticPhoto(false);
-    renderer.domElement.style.cssText = "width:100%;height:100%;object-fit:cover";
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height, false);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    container.innerHTML = "";
-    container.appendChild(renderer.domElement);
 
     // Bright natural studio illumination preserving exact skin & photo lighting
     const ambient = new THREE.AmbientLight(0xffffff, 2.35);
@@ -330,6 +377,7 @@ export function Avatar3DViewer({
 
         const imgW = landmarks?.width || (texture.image as HTMLImageElement)?.width || 540;
         const imgH = landmarks?.height || (texture.image as HTMLImageElement)?.height || 720;
+        photoImage = texture.image as HTMLImageElement;
         const imgAspect = Math.max(0.55, Math.min(1.6, imgW / Math.max(1, imgH)));
 
         const visH = 2.0 * Math.tan((fov * Math.PI) / 360) * camera.position.z;
@@ -371,6 +419,7 @@ export function Avatar3DViewer({
         const my = (mrPt[1] + mlPt[1]) * 0.5;
         const mw = Math.max(0.06, Math.hypot(mlPt[0] - mrPt[0], mlPt[1] - mrPt[1]));
         mouthUniforms.uMouthCenter.value.set(mx, 1.0 - my);
+        portraitEyes = companion ? [[rxEye[0] * imgW, rxEye[1] * imgH], [lxEye[0] * imgW, lxEye[1] * imgH]] : [];
 
 
         mouthLowerWeights = new Float32Array(count);
@@ -518,6 +567,7 @@ vec3 speechTile(float index, vec2 uv) {
         material.customProgramCacheKey = () => "echoself_speech_tiles_v4";
         photoMesh = new THREE.Mesh(geom, material);
         rootGroup.add(photoMesh);
+        if (paintPortrait || (renderer && !fallbackAttempted)) setStaticPhoto(false);
       },
       undefined,
       () => {},
@@ -556,6 +606,7 @@ vec3 speechTile(float index, vec2 uv) {
     const animate = () => {
       if (disposed) return;
       frameId = requestAnimationFrame(animate);
+      if (replyVideoRef.current?.dataset.playing === "true") return;
 
       const t = (performance.now() - clockStart) * 0.001;
       const curState = stateRef.current;
@@ -602,6 +653,10 @@ vec3 speechTile(float index, vec2 uv) {
         } else {
           [open, spread, teeth] = pose;
         }
+      } else if (playing && audioEnvelope.current) {
+        const sample = Math.floor(audibleTime * speechEnvelopeFramesPerSecond);
+        open = audioEnvelope.current[sample] ?? 0;
+        teeth = .35;
       } else if (pulseRef.current && curState === "SPEAKING") {
         // Device speech exposes word boundaries but no PCM samples.
         const word = pulseRef.current.current;
@@ -616,13 +671,14 @@ vec3 speechTile(float index, vec2 uv) {
       }
       const accent = Math.exp(-Math.pow((t - accentAt - .10) / .12, 2));
       const reaction = Math.exp(-Math.max(0, t - expressionAt - .28) / .52);
-      const clip = playing && audibleTime >= 0 && !live ? neural.current : null;
+      const candidate = neural.current;
+      const frame = Math.floor(audibleTime * speechFramesPerSecond);
+      const clip = playing && !live && candidate && frame >= 0 && frame < candidate.count ? candidate : null;
       const strength = mouthUniforms.uBlend;
       if (clip) {
-        const frame = Math.min(clip.count - 1, audibleTime * speechFramesPerSecond);
         mouthUniforms.uSheet.value = clip.texture;
         mouthUniforms.uGrid.value.set(16, Math.ceil(clip.count / 16));
-        mouthUniforms.uFrame.value = Math.floor(frame);
+        mouthUniforms.uFrame.value = frame;
         strength.value = 1;
       } else if (fallback && companion) {
         const pose = speechPose(companion, smoothMouth, smoothSpread, smoothTeeth);
@@ -680,7 +736,7 @@ vec3 speechTile(float index, vec2 uv) {
       smoothExprRoll += (profile.headRoll - smoothExprRoll) * tiltFollow;
 
       if (
-        photoMesh &&
+        renderer && !paintPortrait && photoMesh &&
         basePos &&
         mouthLowerWeights &&
         mouthCornerWeights &&
@@ -747,23 +803,57 @@ vec3 speechTile(float index, vec2 uv) {
       rootGroup.rotation.x += (orbitRef.current.targetPitch + pitch - rootGroup.rotation.x) * follow;
       rootGroup.rotation.z += (roll - rootGroup.rotation.z) * follow;
 
-      renderer.render(scene, camera);
+      if (paintPortrait && photoImage) {
+        paintPortrait({
+          photo: photoImage,
+          sheet: mouthUniforms.uSheet.value?.image as HTMLImageElement | undefined,
+          columns: mouthUniforms.uGrid.value.x,
+          frame: mouthUniforms.uFrame.value,
+          strength: strength.value,
+          mouthCenter: [
+            mouthUniforms.uMouthCenter.value.x * photoImage.naturalWidth,
+            (1 - mouthUniforms.uMouthCenter.value.y) * photoImage.naturalHeight,
+          ],
+          eyes: portraitEyes,
+          blink: blinkVal,
+          yaw: rootGroup.rotation.y,
+          pitch: rootGroup.rotation.x,
+          roll: rootGroup.rotation.z,
+          breath: .5 + .5 * Math.sin(t * 1.45),
+        });
+      } else if (renderer) {
+        try {
+          renderer.render(scene, camera);
+        } catch {
+          startCanvasFallback();
+        }
+      }
     };
     animate();
 
     const handleResize = () => {
       if (!container || disposed) return;
-      const w = Math.max(260, container.clientWidth);
-      const h = Math.max(260, container.clientHeight);
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (!w || !h || (w === pixelWidth && h === pixelHeight)) return;
+      pixelWidth = w;
+      pixelHeight = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      renderer?.setSize(w, h, false);
+      if (fallbackCanvas) {
+        fallbackCanvas.width = Math.round(w * pixelRatio);
+        fallbackCanvas.height = Math.round(h * pixelRatio);
+      }
     };
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(handleResize) : null;
+    resizeObserver?.observe(container);
     window.addEventListener("resize", handleResize);
 
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
+      resizeObserver?.disconnect();
       window.removeEventListener("resize", handleResize);
       if (photoMesh) {
         photoMesh.geometry.dispose();
@@ -772,20 +862,27 @@ vec3 speechTile(float index, vec2 uv) {
         mat.dispose();
       }
       fallback?.dispose();
-      renderer.dispose();
+      renderer?.domElement.removeEventListener("webglcontextlost", handleContextLoss);
+      renderer?.dispose();
+      container.replaceChildren();
     };
   }, [photoUrl, landmarks, companion]);
 
   useEffect(() => {
     const audio = audioRef.current;
     setBlocked(false);
-    if (!audio || !audioUrl) {
-      audio?.pause();
-      return;
-    }
-    audio.src = audioUrl;
+    setAudioPlaying(false);
+    setVideoPlaying(false);
+    audioEnvelope.current = null;
+    if (!audio || !replyUrl) return;
 
-    if (!analyserRef.current) {
+    const prepareAnalyser = () => {
+      if (analyserRef.current) {
+        if (audioCtxRef.current?.state === "suspended") {
+          void audioCtxRef.current.resume().catch(() => undefined);
+        }
+        return;
+      }
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -806,18 +903,16 @@ vec3 speechTile(float index, vec2 uv) {
           void ctx.close();
         }
       }
-    }
-
-    if (audioCtxRef.current?.state === "suspended") {
-      audioCtxRef.current.resume().catch(() => undefined);
-    }
+    };
 
     const controller = new AbortController();
     const { signal } = controller;
-    const prepare = async () => {
-      const filename = audioUrl.split("/").pop();
-      if (!companion || !filename?.startsWith("av_audio_") || staticPhoto) return;
-      const query = new URLSearchParams({ companion, audio: filename });
+    const video = replyVideoRef.current;
+    const filename = replyUrl.split("/").pop();
+    const query = companion && filename?.startsWith("av_audio_") ? new URLSearchParams({ companion, audio: filename }) : null;
+    const prepareSheet = async () => {
+      if (!query) return;
+      if (signal.aborted) return;
       const response = await fetch("/api/avatar/mouth?" + query, { signal });
       const count = Number(response.headers.get("X-Frames"));
       if (!response.ok || !count || signal.aborted) return;
@@ -837,19 +932,59 @@ vec3 speechTile(float index, vec2 uv) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-    // Use local speech poses during playback until neural frames reach the browser.
-    void prepare().catch(() => undefined);
-    void audio.play().then(() => {
-      if (!signal.aborted && audioCtxRef.current?.state === "suspended") setBlocked(true);
-    }).catch(() => {
-      if (!signal.aborted) setBlocked(true);
+    const prepareEnvelope = async () => {
+      if (cuesRef.current?.length || analyserRef.current || !replyUrl.startsWith("/api/uploads/av_audio_")
+          || typeof OfflineAudioContext === "undefined") return;
+      const response = await fetch(replyUrl, { signal });
+      if (!response.ok || signal.aborted) return;
+      const decoder = new OfflineAudioContext(1, 1, 16000);
+      const decoded = await decoder.decodeAudioData(await response.arrayBuffer());
+      if (!signal.aborted) audioEnvelope.current = speechEnvelope(decoded.getChannelData(0), decoded.sampleRate);
+    };
+    const playback = startReplyPlayback({
+      audio,
+      audioUrl: replyUrl,
+      video: query && renderedSpeech && video?.canPlayType("video/mp4")
+        ? { element: video, url: "/api/avatar/mouth?" + query + "&format=av" }
+        : null,
+      onAudioFallback: () => {
+        setVideoPlaying(false);
+        prepareAnalyser();
+        void prepareSheet().catch(() => undefined);
+        void prepareEnvelope().catch(() => undefined);
+      },
+      onPlaying: isVideo => {
+        setVideoPlaying(isVideo);
+        setAudioPlaying(true);
+        setBlocked(!isVideo && audioCtxRef.current?.state === "suspended");
+        playbackCallbacks.current.onSpeakingChange?.(true);
+      },
+      onEnded: () => {
+        setVideoPlaying(false);
+        setAudioPlaying(false);
+        setBlocked(false);
+        playbackCallbacks.current.onSpeakingChange?.(false);
+      },
+      onError: () => {
+        setVideoPlaying(false);
+        setAudioPlaying(false);
+        setBlocked(false);
+        const callbacks = playbackCallbacks.current;
+        if (callbacks.onPlaybackError) callbacks.onPlaybackError();
+        else callbacks.onSpeakingChange?.(false);
+      },
+      onBlocked: () => setBlocked(true),
     });
+    playReplyRef.current = playback.play;
     return () => {
       controller.abort();
+      playReplyRef.current = null;
+      playback.stop();
       neural.current?.texture.dispose();
       neural.current = null;
+      audioEnvelope.current = null;
     };
-  }, [audioUrl, companion, staticPhoto]);
+  }, [replyUrl, companion, renderedSpeech]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -902,16 +1037,11 @@ vec3 speechTile(float index, vec2 uv) {
     const audio = audioRef.current;
     if (audio) {
       audio.muted = muted;
-      if (state === "INTERRUPTED") {
-        audio.pause();
-        audio.currentTime = 0;
-        setAudioPlaying(false);
-      }
     }
     if (liveAudioRef.current) {
       liveAudioRef.current.muted = muted;
     }
-  }, [state, muted]);
+  }, [muted]);
 
   const handleExportGlb = () => {
     if (!headGroupRef.current) return;
@@ -944,14 +1074,11 @@ vec3 speechTile(float index, vec2 uv) {
   return (
     <div className="group relative h-full w-full select-none">
       {staticPhoto && <img src={photoUrl} alt={avatarName} className="absolute inset-0 size-full object-cover" />}
-      {blocked && audioUrl && (
+      {blocked && replyUrl && (
         <button className="absolute inset-0 z-30 m-auto h-fit w-fit rounded-full bg-black/80 px-4 py-2 text-white"
-          onClick={async () => {
-            try {
-              await audioCtxRef.current?.resume();
-              await audioRef.current?.play();
-              setBlocked(false);
-            } catch { onPlaybackError?.(); }
+          onClick={() => {
+            void audioCtxRef.current?.resume().then(() => setBlocked(false)).catch(() => undefined);
+            playReplyRef.current?.();
           }}>Play reply</button>
       )}
       <div
@@ -981,28 +1108,13 @@ vec3 speechTile(float index, vec2 uv) {
 
       <audio
         ref={audioRef}
-        onError={() => {
-          setBlocked(false);
-          if (!audioUrl) return;
-          if (onPlaybackError) onPlaybackError();
-          else onSpeakingChange?.(false);
-        }}
         crossOrigin="anonymous"
-        onPlaying={() => {
-          setAudioPlaying(true);
-          onSpeakingChange?.(true);
-        }}
-        onEnded={() => {
-          setAudioPlaying(false);
-          onSpeakingChange?.(false);
-        }}
-        onPause={() => {
-          setAudioPlaying(false);
-          onSpeakingChange?.(false);
-        }}
         className="hidden"
       />
       <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
+      {renderedSpeech && <video ref={replyVideoRef} muted={muted} playsInline preload="auto" aria-hidden="true"
+        data-playing={videoPlaying}
+        className={`pointer-events-none absolute inset-0 size-full object-cover ${videoPlaying ? "opacity-100" : "opacity-0"}`} />}
 
       {!compact && <>
       <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 rounded-full bg-zinc-950/75 border border-white/10 px-2.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-md">
@@ -1012,7 +1124,7 @@ vec3 speechTile(float index, vec2 uv) {
 
       </>}
       {/* Top-Right Interactive Expression Pill (Auto Context or Manual Expression Preview) */}
-      <div className="absolute top-2.5 right-2.5 z-20">
+      {!compact && <div className="absolute top-2.5 right-2.5 z-20">
         <button
           type="button"
           onClick={() => setExprMenuOpen((open) => !open)}
@@ -1054,7 +1166,7 @@ vec3 speechTile(float index, vec2 uv) {
             })}
           </div>
         )}
-      </div>
+      </div>}
 
       {!compact && <>
       <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-20 flex items-center gap-1.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">

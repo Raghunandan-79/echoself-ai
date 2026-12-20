@@ -30,7 +30,13 @@ function writeJsonArray<T>(filePath: string, items: T[]): void {
 // --- Avatars ---
 export function listAvatars(): AvatarProfile[] {
   const saved = readJsonArray<AvatarProfile>(AVATARS_FILE);
-  return [...saved, ...presets.filter((p) => !saved.some((a) => a.id === p.id))];
+  return [
+    ...saved.map(avatar => {
+      const preset = presets.find(item => item.id === avatar.id);
+      return preset ? { ...avatar, personalityPrompt: preset.personalityPrompt } : avatar;
+    }),
+    ...presets.filter(preset => !saved.some(avatar => avatar.id === preset.id)),
+  ];
 }
 
 export function getAvatar(id: string): AvatarProfile | undefined {

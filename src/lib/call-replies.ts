@@ -43,16 +43,20 @@ export async function requestCallReply(
 ) {
   const first = await chat(params);
   if (first.content || (first.error && !/^HTTP (400|404|422|502|503)\b/.test(first.error))) return first;
-  // Only retry a compatible model actually advertised by this gateway.
   const started = Date.now();
   const remainingBeforeLookup = (params.timeoutMs ?? 18000) - first.latencyMs;
   if (remainingBeforeLookup < 2000) return first;
-  const available = await catalog(Math.min(1500, remainingBeforeLookup - 1500));
-  const alternate = available.models.find(m => m.id !== params.model &&
-    (vision ? m.supportsVision : !m.supportsVision && /^(llm|fast_llm)$/.test(m.role) &&
-      !/embed|rerank|tts|whisper|audio|moderation/i.test(m.id)));
+  const defaultTextModel = process.env.DGX_DEFAULT_MODEL || "llama3.1:8b";
+  let alternate = !vision && params.model !== defaultTextModel ? defaultTextModel : undefined;
+  if (!alternate) {
+    // Vision requests must keep the image-capable routing on a retry.
+    const available = await catalog(Math.min(1500, remainingBeforeLookup - 1500));
+    alternate = available.models.find(m => m.id !== params.model &&
+      (vision ? m.supportsVision : !m.supportsVision && /^(llm|fast_llm)$/.test(m.role) &&
+        !/embed|rerank|tts|whisper|audio|moderation/i.test(m.id)))?.id;
+  }
   const remaining = (params.timeoutMs ?? 18000) - first.latencyMs - (Date.now() - started);
   if (!alternate || remaining < 1500) return first;
-  const retry = await chat({ ...params, model: alternate.id, maxTokens: Math.min(params.maxTokens ?? 180, 180), timeoutMs: remaining });
+  const retry = await chat({ ...params, model: alternate, maxTokens: Math.min(params.maxTokens ?? 180, 180), timeoutMs: remaining });
   return { ...retry, latencyMs: first.latencyMs + Date.now() - started };
 }

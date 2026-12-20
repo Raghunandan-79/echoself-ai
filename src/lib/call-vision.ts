@@ -3,13 +3,15 @@ import type { YoloDetectedObject } from "./local-engine";
 const cameraCue = /\b(camera|webcam|holding|held|in my hand|in front of you|behind me|wearing|look at (?:me|this|that|my)|what (?:can|do) you see|what(?:'s| is) (?:this|that)|on (?:my|the) screen|identify this|read (?:this|that)|(?:this|that) (?:object|image|photo|picture|item))\b|(?:मेरे हाथ|मेरे पास क्या|यह क्या है|ये क्या है|क्या दिख रहा)/i;
 
 export function needsCallCamera(text: string, previousQuestion = "") {
-  return cameraCue.test(text) || (cameraCue.test(previousQuestion) &&
+  const studyMaterial = /\b(?:this|that)\s+(?:(?:class|exam|weekly)\s+)?(?:timetable|schedule|assignment)\b/i;
+  return cameraCue.test(text) || studyMaterial.test(text) ||
+    ((cameraCue.test(previousQuestion) || studyMaterial.test(previousQuestion)) &&
     /^(?:and\s+)?(?:what about (?:this|that|now)|how about (?:this|that|now)|can you see it now|what colou?r is it|what brand is it|and this|this one|now)\b/i.test(text.trim()));
 }
 
 export function asksForObjectLabel(text: string) {
   const asksForObject = /\b(holding|hold|in my hand|object|showing|what is this|what's this|what is that|what's that|what (?:can|do) you see|identify|name this)\b/i;
-  const asksForDetails = /\b(read|solve|answer|math|calculate|equation|text|written|word|brand|logo|model|company|color|colour|explain|why|how|mean|meaning|count|many|say|where|which|like)\b/i;
+  const asksForDetails = /\b(read|solve|answer|math|calculate|equation|text|written|word|brand|logo|model|company|color|colour|explain|why|how|mean|meaning|count|many|say|where|which|like|plan|timetable|schedule|deadline|assignment)\b/i;
   return asksForObject.test(text) && !asksForDetails.test(text);
 }
 

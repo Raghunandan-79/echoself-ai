@@ -41,6 +41,9 @@ import {
 } from "./Avatar3DViewer";
 import { GlassCard } from "./FlashlightCard";
 import { portraitUrl } from "@/lib/avatar-presets";
+import { activeListeningPrompt, counsellingStarters, listeningTurnComplete } from "@/lib/active-listening";
+import { needsCallCamera } from "@/lib/call-vision";
+import { cameraIssue, listVisionCameras, openVisionCamera } from "@/lib/vision-camera";
 import { estimateSpeech } from "@/lib/speech-motion";
 import { speakOnDevice } from "@/lib/device-speech";
 import VisionRoom from "./VisionRoom";
@@ -99,6 +102,7 @@ export default function AvatarTab({
   const [avatarState, setAvatarState] = useState<AvatarState>("IDLE");
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("text_chat");
   const [promptInput, setPromptInput] = useState("");
+  const promptField = useRef<HTMLTextAreaElement>(null);
   const [speakVerbatim, setSpeakVerbatim] = useState(true);
   const [sttLanguage, setSttLanguage] = useState("en");
   const [stageView, setStageView] = useState<"video" | "3d">("3d");
@@ -116,10 +120,13 @@ export default function AvatarTab({
   // Live Vision Camera & Hands-Free Two-Way Video Call ("Sees & Hears You, Live")
   const [visionCamOn, setVisionCamOn] = useState(false);
   const [visionCamErr, setVisionCamErr] = useState("");
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const cameraRequest = useRef<AbortController | null>(null);
   const [visionCallActive, setVisionCallActive] = useState(false);
   const [visionCallMuted, setVisionCallMuted] = useState(false);
   const [visionMicLevel, setVisionMicLevel] = useState(0);
-  const [proactiveQuiet, setProactiveQuiet] = useState(!callOnly);
+  const [proactiveQuiet, setProactiveQuiet] = useState(false);
   const visionVideoRef = useRef<HTMLVideoElement | null>(null);
   const visionStreamRef = useRef<MediaStream | null>(null);
   const vadMicStreamRef = useRef<MediaStream | null>(null);
@@ -157,13 +164,13 @@ export default function AvatarTab({
   const [callDurationSecs, setCallDurationSecs] = useState(180);
   const [callScoring, setCallScoring] = useState(false);
   const [callPrompt, setCallPrompt] = useState(
-    "You are a warm, smart conversational AI assistant. Answer any question naturally and directly in 2 crisp spoken sentences without interviewing the user. Do not make up personal memories.",
+    () => `${activeListeningPrompt("the EchoSelf companion")} Use up to three short spoken sentences. When the caller says goodbye, thank them and write [[END_CALL]].`,
   );
   const [callFirstLine, setCallFirstLine] = useState(
-    "Hey! I am your EchoSelf companion. Ask me anything whenever you are ready.",
+    "Hi, I’m your EchoSelf listening companion. What’s on your mind?",
   );
   const [callSttHint, setCallSttHint] = useState(
-    "Everyday conversation, AI assistant, coding, science, general questions.",
+    "Talking through a difficult day, study pressure, friendships, and feelings.",
   );
   const [callActive, setCallActive] = useState(false);
   const [callElapsedSecs, setCallElapsedSecs] = useState(0);
@@ -314,16 +321,24 @@ export default function AvatarTab({
     return canvas.toDataURL("image/jpeg", 0.88);
   };
 
+  const closeVisionCamera = useCallback(() => {
+    cameraRequest.current?.abort();
+    cameraRequest.current = null;
+    visionStreamRef.current?.getTracks().forEach((track) => track.stop());
+    visionStreamRef.current = null;
+    if (visionVideoRef.current) visionVideoRef.current.srcObject = null;
+    setCameraStarting(false);
+    setVisionCamOn(false);
+  }, []);
+
   const stopVisionCall = useCallback(() => {
     cancelSpeech.current?.();
     setUsingDevice(false);
     visionSession.current?.abort();
     visionSession.current = null;
     setConnecting(false);
-    visionStreamRef.current?.getTracks().forEach((track) => track.stop());
-    visionStreamRef.current = null;
-    if (visionVideoRef.current) visionVideoRef.current.srcObject = null;
-    setVisionCamOn(false);
+    closeVisionCamera();
+    setCameraError("");
     if (visionCallActiveRef.current) {
       videoRef.current?.pause();
       setActiveVideoUrl("");
@@ -356,27 +371,49 @@ export default function AvatarTab({
 
     setAvatarState("IDLE");
     setStatusNote("Live vision call ended.");
-  }, []);
+  }, [closeVisionCamera]);
 
-  const toggleVisionCamera = async () => {
-    setVisionCamErr("");
-    if (visionCamOn) {
-      stopVisionCall();
-      return;
-    }
+  const enableVisionCamera = async (cameraId = "") => {
+    if (cameraRequest.current || visionStreamRef.current?.getVideoTracks().some(track => track.readyState === "live")) return;
+    const request = new AbortController();
+    cameraRequest.current = request;
+    setCameraStarting(true);
+    setCameraError("");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: "user" },
-        audio: false,
-      });
+      const stream = await openVisionCamera(navigator.mediaDevices, request.signal, cameraId);
+      if (!stream) return;
+      if (request.signal.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       visionStreamRef.current = stream;
       setVisionCamOn(true);
-    } catch {
-      setVisionCamErr("Could not access camera for visual QA.");
+      for (const track of stream.getVideoTracks()) {
+        track.addEventListener("ended", () => {
+          if (visionStreamRef.current !== stream) return;
+          closeVisionCamera();
+          setCameraError("The camera disconnected. Turn it back on to resume sharing.");
+        }, { once: true });
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        const cameras = await listVisionCameras(navigator.mediaDevices);
+        if (!request.signal.aborted) setCameraError(cameraIssue(error, { cameraId, cameras }));
+      }
+    } finally {
+      if (cameraRequest.current === request) {
+        cameraRequest.current = null;
+        setCameraStarting(false);
+      }
     }
   };
 
-  const startVisionCall = async () => {
+  const toggleVisionCamera = (cameraId = "") => {
+    if (visionStreamRef.current || cameraRequest.current) closeVisionCamera();
+    else void enableVisionCamera(cameraId);
+  };
+
+  const startVisionCall = async (enableCamera = true, cameraId = "") => {
     if (!activeAvatar || visionSession.current) return;
     const session = new AbortController();
     visionSession.current = session;
@@ -392,17 +429,12 @@ export default function AvatarTab({
       setAvatarState("IDLE");
       setActiveAudioUrl("");
 
-      // Open webcam if not already running
-      let camStream = visionStreamRef.current;
-      if (!camStream || camStream.getVideoTracks().every((t) => t.readyState === "ended")) {
-        camStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 960 }, facingMode: "user" },
-          audio: false,
-        });
-        if (signal.aborted) return camStream.getTracks().forEach((track) => track.stop());
-        visionStreamRef.current = camStream;
+      if (!enableCamera) closeVisionCamera();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        stopVisionCall();
+        setVisionCamErr("Microphone access requires localhost or HTTPS.");
+        return;
       }
-      setVisionCamOn(true);
 
       // Open echo-cancelled mic stream for hands-free VAD
       const micStream = await navigator.mediaDevices.getUserMedia({
@@ -411,10 +443,10 @@ export default function AvatarTab({
       });
       if (signal.aborted) return micStream.getTracks().forEach((track) => track.stop());
       vadMicStreamRef.current = micStream;
-      for (const track of [...camStream.getTracks(), ...micStream.getTracks()]) {
+      for (const track of micStream.getAudioTracks()) {
         track.addEventListener("ended", () => {
           stopVisionCall();
-          setVisionCamErr("Camera or microphone disconnected. Reconnect and start again.");
+          setVisionCamErr("Microphone disconnected. Reconnect it and start again.");
         }, { signal });
       }
 
@@ -433,12 +465,14 @@ export default function AvatarTab({
       setVisionCallActive(true);
       setConnecting(false);
       setVisionCallMuted(false);
-      setStatusNote("Connected — Seeing and listening to you...");
+      setStatusNote("Listening");
+      if (enableCamera) void enableVisionCamera(cameraId);
 
       const timeBuf = new Uint8Array(analyser.fftSize);
       let heardSpeech = false;
       let speechFrames = 0;
       let recStartAt = 0;
+      let speechStartedAt = 0;
       let lastSpeechAt = 0;
       let lastActivityAt = performance.now();
       let ambientFloor = 0.012;
@@ -453,6 +487,7 @@ export default function AvatarTab({
         chunks = [];
         heardSpeech = false;
         speechFrames = 0;
+        speechStartedAt = 0;
         discardOnStop = false;
         recStartAt = performance.now();
 
@@ -510,7 +545,7 @@ export default function AvatarTab({
               playTurn(json.assistantMessage, json.userMessage?.text || "");
             } else {
               setAvatarState("IDLE");
-              setStatusNote("Connected — Seeing and listening to you...");
+              setStatusNote("Listening");
             }
           } catch {
             if (!signal.aborted && visionCallActiveRef.current) {
@@ -573,17 +608,18 @@ export default function AvatarTab({
           lastActivityAt = now;
           if (speechFrames >= 2 && !heardSpeech) {
             heardSpeech = true;
+            speechStartedAt = now;
             setStatusNote("Hearing you speak...");
           }
         } else {
           speechFrames = Math.max(0, speechFrames - 1);
         }
 
-        // New speech extends the turn until a short pause, with a 9s limit.
+        // Give the caller room to pause mid-thought before sending the turn.
         if (
           heardSpeech &&
           vadRecRef.current?.state === "recording" &&
-          (now - lastSpeechAt > 340 || now - recStartAt > 9000)
+          listeningTurnComplete(now, speechStartedAt, lastSpeechAt)
         ) {
           discardOnStop = false;
           vadRecRef.current.stop();
@@ -641,14 +677,18 @@ export default function AvatarTab({
     } catch {
       if (signal.aborted) return;
       stopVisionCall();
-      setVisionCamErr("Camera and microphone permissions are needed for the live video call.");
+      setVisionCamErr("Could not access the microphone. Check your browser permissions and try again.");
     }
   };
 
   useEffect(() => {
-    if (visionCamOn && visionVideoRef.current && visionStreamRef.current) {
-      visionVideoRef.current.srcObject = visionStreamRef.current;
-      void visionVideoRef.current.play().catch(() => undefined);
+    const preview = visionVideoRef.current;
+    const stream = visionStreamRef.current;
+    if (visionCamOn && preview && stream) {
+      preview.srcObject = stream;
+      void preview.play().catch(() => {
+        if (visionStreamRef.current === stream) setCameraError("The camera opened, but its preview could not start. Toggle it off and on to retry.");
+      });
     }
   }, [visionCamOn, visionCallActive]);
 
@@ -663,9 +703,9 @@ export default function AvatarTab({
   }, [visionCallMuted, visionCallActive]);
 
   // --- Mode: Prompt Lip-Sync OR Text/Vision Chat ---
-  const handleSendText = async (e?: React.FormEvent, overrideText?: string) => {
+  const handleSendText = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const messageToSend = (overrideText ?? promptInput).trim();
+    const messageToSend = promptInput.trim();
     if (!activeAvatar || !messageToSend) return;
 
     setErrorMsg("");
@@ -715,14 +755,9 @@ export default function AvatarTab({
         );
       } else {
         const wantVideo = stageView === "video";
-        const cameraFrameDataUrl = captureVisionFrameDataUrl();
-        setStatusNote(
-          cameraFrameDataUrl
-            ? "Looking through your camera (qwen3-vl:8b-instruct) & thinking..."
-            : wantVideo
-              ? "Retrieving memories, thinking & animating portrait..."
-              : "Thinking & synthesizing instant 3D companion speech...",
-        );
+        const previousQuestion = messages.findLast(message => message.role === "user")?.text;
+        const cameraFrameDataUrl = needsCallCamera(messageToSend, previousQuestion) ? captureVisionFrameDataUrl() : "";
+        setStatusNote(cameraFrameDataUrl ? "Reviewing the camera snapshot…" : "Preparing a reply…");
         const res = await fetch("/api/avatar/conversation", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -738,6 +773,7 @@ export default function AvatarTab({
           ok?: boolean;
           error?: string;
           modelUsed?: string;
+          callIssue?: string;
           sawCamera?: boolean;
           assistantMessage?: AvatarMessage;
           memoriesUsed?: PersonalMemory[];
@@ -745,9 +781,9 @@ export default function AvatarTab({
           lipSyncLatencyMs?: number;
         };
         if (!res.ok || !json.ok || !json.assistantMessage) {
-          throw new Error(json.error || "Conversation failed");
+          throw new Error(json.callIssue || json.error || "Conversation failed");
         }
-        if (!overrideText) setPromptInput("");
+        setPromptInput(current => current.trim() === messageToSend ? "" : current);
         setLastMemoriesUsed((json.memoriesUsed || []).map((m) => m.title));
         void loadConversations(activeAvatar.id);
         if (json.assistantMessage.videoUrl || json.assistantMessage.audioUrl) {
@@ -921,12 +957,12 @@ export default function AvatarTab({
       }
       setCallModel("llama3.1:8b");
       setCallPrompt(
-        `You are ${avName}, a warm, knowledgeable conversational AI companion. Answer any question directly, explain concepts clearly, and hold a natural back-and-forth conversation in 2 crisp spoken sentences without interviewing the user.${memBrief ? ` Helpful context: ${memBrief}.` : ""} When the caller says goodbye, thank them and write [[END_CALL]].`,
+        `${activeListeningPrompt(avName, activeAvatar?.personalityPrompt)} Use up to three short spoken sentences. When the caller says goodbye, thank them and write [[END_CALL]].`,
       );
       setCallFirstLine(
-        `Hey! I am ${avName}, your conversational companion. Ask me anything whenever you are ready!`,
+        `Hi, I’m ${avName}, your EchoSelf listening companion. What’s on your mind?`,
       );
-      setCallSttHint("General conversation, coding, study help, science, quick answers.");
+      setCallSttHint("Talking through a difficult day, study pressure, friendships, and feelings.");
     } else if (preset === "interview") {
       setCallScoring(true);
       setCallVoice("hf_beta");
@@ -1194,6 +1230,10 @@ export default function AvatarTab({
       <VisionRoom
         avatar={activeAvatar}
         camera={visionVideoRef}
+        cameraOn={visionCamOn}
+        cameraStarting={cameraStarting}
+        cameraError={cameraError}
+        toggleCamera={toggleVisionCamera}
         turn={turnText}
         devicePulse={usingDevice ? wordPulse : undefined}
         cloudVoice={cloudVoice}
@@ -1324,7 +1364,7 @@ export default function AvatarTab({
                   </button>
                   <button
                     type="button"
-                    onClick={toggleVisionCamera}
+                    onClick={() => toggleVisionCamera()}
                     title="Let your avatar see through your camera (objects in hand, handwritten questions, screens via qwen3-vl)"
                     className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                       visionCamOn
@@ -1519,7 +1559,7 @@ export default function AvatarTab({
                     ) : (
                       <button
                         type="button"
-                        onClick={startVisionCall}
+                        onClick={() => void startVisionCall()}
                         className="flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-500 px-5 py-2 text-xs font-semibold text-slate-950 shadow-[0_6px_22px_rgba(52,211,153,0.28)] hover:brightness-110"
                       >
                         <PhoneCall className="h-3.5 w-3.5" />
@@ -1636,8 +1676,8 @@ export default function AvatarTab({
                 </div>
               )}
 
-              {visionCamErr && (
-                <p className="mt-1.5 text-center text-[11px] text-rose-400">{visionCamErr}</p>
+              {(cameraError || visionCamErr) && (
+                <p className="mt-1.5 text-center text-[11px] text-rose-400">{cameraError || visionCamErr}</p>
               )}
               {statusNote && avatarState !== "PROCESSING" && (
                 <p className="mt-2.5 text-center text-[11px] text-slate-400">{statusNote}</p>
@@ -1732,21 +1772,19 @@ export default function AvatarTab({
               </div>
 
               <div className="space-y-2.5">
-                  {visionCamOn && (
+                  {interactionMode === "text_chat" && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[10px] font-medium text-emerald-300">
-                        Vision QA Prompts:
-                      </span>
-                      {[
-                        "What is in my hand right now?",
-                        "Read what I am showing and give me the exact answer.",
-                        "Describe what you see on my camera.",
-                      ].map((q) => (
+                      {(visionCamOn
+                        ? [...counsellingStarters.slice(0, 2), "Can you look at this timetable and help me plan my week?"]
+                        : counsellingStarters).map(q => (
                         <button
                           key={q}
                           type="button"
                           disabled={avatarState === "PROCESSING"}
-                          onClick={() => void handleSendText(undefined, q)}
+                          onClick={() => {
+                            setPromptInput(q);
+                            promptField.current?.focus();
+                          }}
                           className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-0.5 text-[10px] text-emerald-200 hover:bg-emerald-400/20 disabled:opacity-40"
                         >
                           {q}
@@ -1781,6 +1819,7 @@ export default function AvatarTab({
                     </button>
 
                     <textarea
+                      ref={promptField}
                       rows={2}
                       value={promptInput}
                       onChange={(e) => setPromptInput(e.target.value)}
@@ -1794,8 +1833,8 @@ export default function AvatarTab({
                         interactionMode === "prompt_lipsync"
                           ? "Enter exact words for your avatar to say in lip-sync mode..."
                           : visionCamOn
-                            ? "Camera Eye active — ask 'What is in my hand?' or show a question to solve..."
-                            : "Ask anything (turn on 'See Me' above so your avatar can see what's in your hand!)"
+                            ? "What’s on your mind? You can also ask about something on camera."
+                            : "What’s on your mind?"
                       }
                       className="flex-1 resize-none rounded-2xl border border-white/[0.08] bg-black/35 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-500/50 focus:outline-none"
                     />

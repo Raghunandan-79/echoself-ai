@@ -1,0 +1,61 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> echoself-ai-studio@1.0.0 build:windows
+> node scripts/build-windows.cjs
+
+Γû▓ Next.js 16.5.1 (Turbopack)
+- Environments: .env.local
+Γ£ô Running next.config.ts took 115ms
+
+  Creating an optimized production build ...
+Γ£ô Compiled successfully in 4.6s
+  Running TypeScript ...
+  Finished TypeScript in 1334ms ...
+  Collecting page data using 11 workers ...
+  Generating static pages using 11 workers (0/29) ...
+  Generating static pages using 11 workers (7/29) 
+  Generating static pages using 11 workers (14/29) 
+  Generating static pages using 11 workers (21/29) 
+Γ£ô Generating static pages using 11 workers (29/29) in 533ms
+  Finalizing page optimization ...
+
+Route (app)
+Γöî Γùï /
+Γö£ Γùï /_not-found
+Γö£ ╞Æ /api/avatar
+Γö£ ╞Æ /api/avatar/conversation
+Γö£ ╞Æ /api/avatar/conversations
+Γö£ ╞Æ /api/avatar/generate
+Γö£ ╞Æ /api/avatar/mouth
+Γö£ ╞Æ /api/chat
+Γö£ ╞Æ /api/director
+Γö£ ╞Æ /api/local-voice/clones
+Γö£ ╞Æ /api/local-voice/stt
+Γö£ ╞Æ /api/local-voice/tts
+Γö£ ╞Æ /api/memories
+Γö£ ╞Æ /api/mentor
+Γö£ ╞Æ /api/mentor/context
+Γö£ ╞Æ /api/mentor/voice
+Γö£ ╞Æ /api/models
+Γö£ ╞Æ /api/profiles
+Γö£ ╞Æ /api/report
+Γö£ ╞Æ /api/runs
+Γö£ ╞Æ /api/uploads/[filename]
+Γö£ ╞Æ /api/vision/detect
+Γö£ ╞Æ /api/voice-agent/sessions
+Γö£ ╞Æ /api/voice-agent/webrtc
+Γö£ ╞Æ /api/voice/clones
+Γö£ ╞Æ /api/voice/stt
+Γö£ ╞Æ /api/voice/tts
+Γö£ ╞Æ /call
+Γöö Γùï /mentor
+
+
+Γùï  (Static)   prerendered as static content
+╞Æ  (Dynamic)  server-rendered on demand
+
+npm notice
+npm notice New major version of npm available! 11.20.0 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice

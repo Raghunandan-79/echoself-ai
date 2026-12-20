@@ -1,9 +1,21 @@
 /// <reference types="bun" />
 import { expect, test } from "bun:test";
-import { acousticMouth, audibleMediaTime, easeTime, estimateSpeech, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, estimateSpeech, speechEnvelope, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
 import type { SpeechCue } from "./types";
 
 const cues: SpeechCue[] = [[30, 70, 21], [100, 180, 2], [280, 90, 21], [370, 120, 7], [490, 100, 6]];
+
+test("decoded audio drives fallback poses on its own clock and rests during pauses", () => {
+  const pcm = new Float32Array(1600);
+  for (let i = 320; i < 960; i++) pcm[i] = Math.sin(i * .2) * .22;
+  const envelope = speechEnvelope(pcm, 16000);
+  expect(envelope.length).toBe(5);
+  expect(envelope[0]).toBe(0);
+  expect(envelope[1]).toBeGreaterThan(.5);
+  expect(envelope[2]).toBeGreaterThan(.5);
+  expect(envelope[3]).toBe(0);
+  expect(envelope[4]).toBe(0);
+});
 
 test("neural frame and viseme clocks account for the device's audio delay", () => {
   const context = { state: "running", baseLatency: .01, outputLatency: .07 } as const;
