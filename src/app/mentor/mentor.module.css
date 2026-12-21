@@ -218,3 +218,9 @@
   .extras {max-height:42px}
   .page:focus-within:has(.tools textarea:focus) > :is(.nav,.people,.actions,.steps,.mobileTabs) {display:none}
 }
+.avatarActions{display:flex;justify-content:space-between;margin:10px 0 14px}
+.avatarActions button{color:#9befce;font-weight:600}
+.avatarActions button:first-child{flex:1;justify-content:center;border:1px dashed #73c7ab;border-radius:12px;background:#193831;min-height:44px}
+.avatarActions button:first-child:hover{background:#214c40}
+.avatarActions button+button{color:#ffb5ac;margin-left:14px}
+.chooser{max-height:92dvh;overflow:auto}

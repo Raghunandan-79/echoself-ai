@@ -56,7 +56,7 @@ async function synthesizeWindowsLocalVoice(params: {
     `$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64Text}'));`,
     // Queue native speech events in this same process. No second synthesis pass.
     "try { Register-ObjectEvent -InputObject $s -EventName VisemeReached -SourceIdentifier lip -ErrorAction Stop | Out-Null } catch {};",
-    "try { $s.Speak($txt) } finally { $s.Dispose() };",
+    "try { $s.Speak($txt) } finally { Unregister-Event -SourceIdentifier lip -ErrorAction SilentlyContinue; $s.Dispose() };",
     "foreach ($ev in @(Get-Event -SourceIdentifier lip -ErrorAction SilentlyContinue)) {",
     "$v = $ev.SourceEventArgs;",
     "Write-Output ('{0},{1},{2}' -f [int]$v.AudioPosition.TotalMilliseconds, [int]$v.Duration.TotalMilliseconds, [int]$v.Viseme);",
@@ -65,11 +65,12 @@ async function synthesizeWindowsLocalVoice(params: {
   ].join(" ");
 
   try {
-    const { stdout } = await execFileAsync(
-      "powershell",
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")],
-      { timeout: params.timeoutMs ?? 6000, windowsHide: true },
-    );
+    // PowerShell 7 can use the newer speech runtime when desktop SAPI fails.
+    const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")];
+    const run = (shell: string) => execFileAsync(shell, args, {
+      timeout: Math.max(1, (params.timeoutMs ?? 6000) - (Date.now() - started)), windowsHide: true,
+    });
+    const { stdout } = await run("pwsh").catch(() => run("powershell"));
     const speechCues: SpeechCue[] = [];
     for (const row of stdout.split(/\r?\n/)) {
       if (!/^\d+,\d+,\d+$/.test(row)) continue;

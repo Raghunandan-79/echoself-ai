@@ -69,7 +69,58 @@ def get_chatterbox():
     if _chatterbox is None:
         from chatterbox_onnx import ChatterboxOnnx
 
-        _chatterbox = ChatterboxOnnx(quantized=True)
+        # Reuse complete local assets without Hub metadata writes or network checks.
+        # Keep the package's normal download path for first-time installations.
+        class LazySession:
+            def __init__(self, load):
+                self.load = load
+                self.session = None
+
+            def run(self, *args, **kwargs):
+                if self.session is None:
+                    self.session = self.load()
+                return self.session.run(*args, **kwargs)
+
+        class CachedChatterbox(ChatterboxOnnx):
+            def embed_speaker(self, source_audio_path):
+                # Match the model's mono float32 input without librosa's JIT cache.
+                from chatterbox_onnx import S3GEN_SR
+                import soxr
+                frames, rate = sf.read(source_audio_path, dtype="float32", always_2d=True)
+                mono = frames.mean(axis=1)
+                if not mono.size or not np.isfinite(mono).all() or np.max(np.abs(mono)) < .001:
+                    raise ValueError("Choose a recording with audible speech.")
+                if rate != S3GEN_SR:
+                    mono = soxr.resample(mono, rate, S3GEN_SR, quality="HQ")
+                return self.speech_encoder_session.run(None, {"audio_values": mono[None, :]})
+
+            def _load_tokenizer(self):
+                from tokenizers import Tokenizer
+                path = os.path.join(self.output_dir, "tokenizer.json")
+                if os.path.isfile(path):
+                    return Tokenizer.from_file(path)
+                return super()._load_tokenizer()
+
+            def _download_and_get_session(self, filename):
+                # Enrolment only needs the speech encoder. Saved profiles skip it.
+                return LazySession(lambda: self._open_model(filename))
+
+            def _open_model(self, filename):
+                import onnxruntime as ort
+                path = os.path.join(self.output_dir, "onnx", filename)
+                if os.path.isfile(path) and os.path.isfile(path + "_data"):
+                    options = ort.SessionOptions()
+                    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+                    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                    if filename == "conditional_decoder.onnx":
+                        # Skip expensive memory reuse planning on the large decoder
+                        # graph, but keep convolution prepacking across replies.
+                        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+                        options.enable_mem_reuse = False
+                    return ort.InferenceSession(path, options, providers=["CPUExecutionProvider"])
+                return super()._download_and_get_session(filename)
+
+        _chatterbox = CachedChatterbox(quantized=True)
     return _chatterbox
 
 

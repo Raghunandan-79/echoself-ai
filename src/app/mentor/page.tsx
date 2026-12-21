@@ -1,6 +1,9 @@
 "use client";
 
 import {fileFormat, readProject} from "@/lib/project-file";
+import AddAvatar from "./AddAvatar";
+import VoiceCloning,{type VoiceTools} from "./VoiceCloning";
+import {loadPortraits,isCloneId,callVoice,type CustomAvatar} from "@/lib/call-avatar";
 import CallLooks,{type CallLook} from "./CallLooks";
 import {estimateSpeech,createSpeechClock} from "@/lib/speech-motion";
 import MentorCall from "./MentorCall";
@@ -92,9 +95,22 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
   const plan=interviews[role];
   const [answers,setAnswers]=useState<string[]|null>(null);
   const [look,setLook]=useState<CallLook>(role==="project"||role==="academic"?"preset_kabir":"preset_meera");
+  const portraitKey="echoself.call.portraits."+account;
+  const [custom,setCustom]=useState(()=>loadPortraits(portraitKey));
+  const [pickerOpen,setPickerOpen]=useState(false);
+  const [adding,setAdding]=useState(false);
+  const [avatarError,setAvatarError]=useState("");
+  const selected=custom.find(a=>a.id===look);
+  const preferredVoice=selected?.voiceId ?? look;
+  function updatePortraits(items:CustomAvatar[],next:CallLook){
+    try{localStorage.setItem(portraitKey,JSON.stringify(items));}
+    catch{return false;}
+    setCustom(items);setLook(next);setAdding(false);setAvatarError("");
+    return true;
+  }
   const chooser=useRef<HTMLDialogElement>(null);
   useEffect(()=>{
-    if(!chooser.current?.open||look==="illustrated")return;
+    if(!chooser.current?.open||!look.startsWith("preset_"))return;
     const poses=new Image();
     poses.src="/avatars/"+(look==="preset_kabir"?"kabir":"meera")+"-native.png";
   },[look]);
@@ -102,8 +118,37 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
   const [inCall,setInCall]=useState(false);
   const [photo,setPhoto]=useState("");
   const [voice,setVoice]=useState("");
+  const [canEnrol,setCanEnrol]=useState(false);
+  const approved=useRef(new Set<string>());
+  function approve(id:string){
+    if(!isCloneId(id))return false;
+    if(approved.current.has(id))return true;
+    if(!window.confirm("Confirm that the speaker authorised this synthetic voice for the AI mentor."))return false;
+    approved.current.add(id);
+    return true;
+  }
   const [voices,setVoices]=useState<{id:string;name:string}[]>([]);
+  const tools:VoiceTools={voices,canEnrol,approve,created:v=>{
+    approved.current.add(v.id);
+    setVoices(old=>[v,...old.filter(x=>x.id!==v.id)]);
+  }};
+  const activeClone=isCloneId(preferredVoice)?preferredVoice:voice;
+  function chooseVoice(id:string){
+    if(selected){
+      const next=isCloneId(id)?id:selected.fallbackVoice ?? "preset_kabir";
+      if(!updatePortraits(custom.map(a=>a.id===look?{...a,voiceId:next,fallbackVoice:a.fallbackVoice ?? (a.voiceId==="preset_meera"?"preset_meera":"preset_kabir")}:a),look)){
+        setAvatarError("Could not save this voice preference.");return;
+      }
+      setVoice("");
+    }else setVoice(id);
+  }
+  function allowLook(id:CallLook){
+    const saved=custom.find(a=>a.id===id)?.voiceId;
+    return !isCloneId(saved) || approve(saved);
+  }
   const [autoSpeak,setAutoSpeak]=useState(project);
+  const [timed,setTimed]=useState(false);
+  const [speechCues,setSpeechCues]=useState<import("@/lib/types").SpeechCue[]>([]);
   const [audio,setAudio]=useState("");
   const [clipPlaying,setClipPlaying]=useState(false);
   const clipRef=useRef<HTMLAudioElement>(null);
@@ -115,9 +160,11 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
     });
   },[audio]);
   const voiceRequest=useRef<AbortController|null>(null);
-  useEffect(()=>{
-    if(project) void fetch("/api/mentor/voice").then(r=>r.json()).then(v=>{if(Array.isArray(v))setVoices(v);}).catch(()=>{});
-  },[project]);
+  function refreshVoices(){
+    void fetch("/api/workspace/voice").then(r=>r.json()).then(v=>setCanEnrol(v.canEnrol===true)).catch(()=>setCanEnrol(false));
+    void fetch("/api/mentor/voice").then(r=>r.json()).then(v=>{if(Array.isArray(v))setVoices(v);}).catch(()=>{});
+  }
+  useEffect(refreshVoices,[]);
   const [word, setWord] = useState("");
   const playback = useRef<SpeechSynthesisUtterance | null>(null);
   const [brief, setBrief] = useState(blank);
@@ -168,7 +215,7 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
 
   function stopAudio() {
     voiceRequest.current?.abort();voiceRequest.current=null;
-    setAudio("");setClipPlaying(false);
+    setSpeechCues([]);setAudio("");setClipPlaying(false);
     const active = microphone.current;
     microphone.current = null;
     active?.abort();
@@ -248,26 +295,29 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
   async function speak(index: number, text=messages[index].content, deviceOnly=false) {
     stopAudio();
     if (reading === index && !deviceOnly && text===messages[index]?.content) return;
-    if(project && voice && !deviceOnly){
+    const voiceId = inCall ? callVoice(preferredVoice,voice,timed) : project ? voice : "";
+    const cloning=isCloneId(voiceId);
+    const authorised=cloning && approved.current.has(voiceId);
+    if(voiceId && (!cloning || authorised) && !deviceOnly){
       const controller=new AbortController();
       voiceRequest.current=controller;
       setReading(index);setNotice("Generating authorised synthetic speech…");
       try{
         const r=await fetch("/api/mentor/voice",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({id:voice,text,authorized:true}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(inCall?5500:30000)])});
+          body:JSON.stringify({id:voiceId,text,authorized:authorised}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(cloning?180000:2500)])});
         if(!r.ok) throw Error();
         const clip=await r.json();
         if(controller.signal.aborted)return;
-        setAudio(clip.audioUrl);setNotice("");return;
+        setSpeechCues(clip.speechCues ?? []);setAudio(clip.audioUrl);setNotice("");return;
       }catch{
         if(controller.signal.aborted)return;
-        setVoice("");setNotice("Local voice unavailable. Using the device voice.");
+        if(!cloning)setTimed(false);setNotice("Local voice unavailable. Using the device voice.");
       }
     } else setNotice("");
     if (!window.speechSynthesis) {setReading(-1);return setNotice("Read-aloud is unavailable in this browser.");}
     const utterance = new SpeechSynthesisUtterance(text);
     if(project||inCall){
-      const female=inCall && (look==="preset_meera" || (look==="illustrated" && role!=="project" && role!=="academic"));
+      const female=inCall && ((selected?.fallbackVoice ?? preferredVoice)==="preset_meera" || (look==="illustrated" && role!=="project" && role!=="academic"));
       const match=female?/zira|heera|samantha|hazel|susan|aria/i:/david|ravi|mark|daniel/i;
       const preferred=window.speechSynthesis.getVoices().find(v=>v.localService && match.test(v.name));
       if(preferred)utterance.voice=preferred;
@@ -356,16 +406,30 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
   }
 
   return <>
-    <dialog className={s.chooser} ref={chooser} aria-label="Choose a video call avatar">
+    <dialog className={s.chooser} ref={chooser} onClose={()=>{setPickerOpen(false);setAdding(false);setAvatarError("");}} aria-label={adding?"Add avatar":"Choose a video call avatar"}>
+      {adding ? <AddAvatar tools={tools} cancel={()=>setAdding(false)} save={a=>updatePortraits([...custom,a],a.id)}/> : <>
       <small>{person.role}</small>
       <h2>Choose your call avatar</h2>
       <p>Your guidance and chat stay with this subject. You can change avatars during the call.</p>
-      <CallLooks role={role} value={look} choose={setLook}/>
+      <CallLooks custom={custom} role={role} value={look} choose={setLook}/>
+      <div className={s.avatarActions}>
+        <button type="button" onClick={()=>setAdding(true)}>+ Add avatar</button>
+        {selected && <button type="button" onClick={()=>{
+          if(window.confirm("Remove "+selected.name+" from this browser?") &&
+            !updatePortraits(custom.filter(a=>a.id!==look),"preset_kabir"))setAvatarError("Could not remove this avatar.");
+        }}>Remove avatar</button>}
+      </div>
+      {avatarError && <div role="alert">{avatarError}</div>}
+      {pickerOpen && <VoiceCloning key={look} tools={tools} value={activeClone} choose={chooseVoice}/>}
+      {!activeClone && look!=="illustrated" && <label><input type="checkbox" checked={timed}
+        onChange={e=>setTimed(e.target.checked)}/> Timed lip sync with a Windows voice
+        <small> Saves spoken replies on the local server. May add a short delay.</small></label>}
       <p>Joining opens your camera preview. Your microphone starts muted.</p>
       <div className={s.row}><button onClick={()=>chooser.current?.close()}>Cancel</button>
-        <button className={s.join} onClick={()=>{chooser.current?.close();setInCall(true);}}><Video size={17}/> Join call</button></div>
+        <button className={s.join} onClick={()=>{if(allowLook(look)){chooser.current?.close();setInCall(true);}}}><Video size={17}/> Join call</button></div>
+    </>}
     </dialog>
-    {inCall && <MentorCall look={look} choose={setLook} pulse={pulse} audio={audio}
+    {inCall && <MentorCall custom={custom} speechCues={speechCues} look={look} choose={id=>{if(allowLook(id))setLook(id);}} pulse={pulse} audio={audio}
       playing={on=>{if(on){setClipPlaying(true);setNotice("");}else stopAudio();}}
       failed={()=>{if(reading>=0)void speak(reading,messages[reading]?.content,true);}}
       role={role} busy={busy} reading={reading>=0} speaking={clipPlaying||!!word} word={word} notice={notice}
@@ -380,9 +444,9 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
         stopAudio();setInCall(false);setNotice("");
       }}/>}
     <div className={s.actions}>
-      <button className={s.videoCall} disabled={busy||!ready} onClick={()=>{stopAudio();setNotice("");chooser.current?.showModal();
+      <button className={s.videoCall} disabled={busy||!ready} onClick={()=>{stopAudio();setNotice("");refreshVoices();setPickerOpen(true);chooser.current?.showModal();
         void import("./CallPortrait").catch(()=>{});
-        if(look!=="illustrated"){
+        if(look.startsWith("preset_")){
           const poses=new Image();
           poses.src="/avatars/"+(look==="preset_kabir"?"kabir":"meera")+"-native.png";
         }
@@ -417,7 +481,7 @@ function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:
           <label>Mentor voice
             <select value={voice} onChange={e=>{
               const id=e.target.value;
-              if(id && !window.confirm("Use this synthetic voice only if its owner has authorised it for this AI mentor. Confirm permission?"))return;
+              if(id && !approve(id))return;
               stopAudio();setVoice(id);
             }}>
               <option value="">Device voice</option>

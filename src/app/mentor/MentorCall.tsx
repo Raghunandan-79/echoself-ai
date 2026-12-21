@@ -3,7 +3,8 @@ import {Mic,MicOff,Video,VideoOff,PhoneOff,ArrowUp,Camera,VolumeX} from "lucide-
 import {cameraIssue,openVisionCamera} from "@/lib/vision-camera";
 import {guides,type Role} from "@/lib/guides";
 import dynamic from "next/dynamic";
-import {presets,portraitUrl} from "@/lib/avatar-presets";
+import {callPhoto,type CustomAvatar} from "@/lib/call-avatar";
+import {presets} from "@/lib/avatar-presets";
 import type {SpeechCue} from "@/lib/types";
 import CallLooks,{type CallLook} from "./CallLooks";
 import GuideFace from "./GuideFace";
@@ -12,7 +13,8 @@ import c from "./call.module.css";
 const CallPortrait=dynamic(()=>import("./CallPortrait"),{ssr:false});
 
 type Props={
-  look:CallLook;choose:(id:CallLook)=>void;audio:string;playing:(on:boolean)=>void;failed:()=>void;
+  custom:CustomAvatar[];look:CallLook;choose:(id:CallLook)=>void;audio:string;playing:(on:boolean)=>void;failed:()=>void;
+  speechCues:SpeechCue[];
   pulse:React.RefObject<{at:number;cues:SpeechCue[]}>;
   role:Role; playback:React.ReactNode; speaking:boolean; busy:boolean; reading:boolean; word:string; notice:string;
   interviewLabel?:string;toggleInterview:()=>void;interviewing:boolean;
@@ -37,7 +39,7 @@ export default function MentorCall(p:Props){
   const latest=useRef({p,frame});
   useEffect(()=>{latest.current={p,frame};});
   const person=guides[p.role];
-  const avatar=presets.find(a=>a.id===p.look);
+  const avatar=[...presets,...p.custom].find(a=>a.id===p.look);
   const name=avatar?.name??person.name;
   const locked=p.busy||p.reading||processing;
   useEffect(()=>{
@@ -171,15 +173,15 @@ export default function MentorCall(p:Props){
           {!visible && <div className={c.off}><VideoOff size={30}/>{issue||(camera?"Starting camera…":"Camera off")}</div>}
           <b>You {muted?"· Muted":heard?"· Speaking":""}</b>
         </div>
-        <div className={c.tile} style={{background:avatar?"center / cover url("+portraitUrl(avatar)+")":person.color}}>
+        <div className={c.tile} style={{background:avatar?"center / cover url("+callPhoto(avatar)+")":person.color}}>
           {avatar ? <div className={c.portrait}><CallPortrait key={avatar.id} avatar={avatar}
             state={p.speaking?"SPEAKING":p.busy||processing?"PROCESSING":heard?"LISTENING":"IDLE"}
-            text={p.caption?.content} pulse={p.pulse} audio={p.audio} playing={p.playing} failed={p.failed}/></div> :
+            text={p.caption?.content} speechCues={p.speechCues} pulse={p.pulse} audio={p.audio} playing={p.playing} failed={p.failed}/></div> :
           <GuideFace role={p.role} size={360} talking={p.speaking} word={p.word} thinking={p.busy} listening={heard}/>}
           <b>{name} · AI</b><span role="status">{state}</span>
         </div>
       </div>
-      <CallLooks role={p.role} value={p.look} choose={p.choose} disabled={p.reading||p.busy||processing}/>
+      <CallLooks custom={p.custom} role={p.role} value={p.look} choose={p.choose} disabled={p.reading||p.busy||processing}/>
       <div className={c.caption} aria-live="polite">{p.caption?<><strong>{p.caption.role==="user"?"You":name} </strong>{p.caption.content}</>:"Unmute to speak or type a question below."}</div>
       {p.playback}
       <div className={c.controls}>
