@@ -127,3 +127,26 @@ export function validSpeechSheet(width: number, height: number, count: number) {
   return Number.isInteger(count) && count > 0 && count <= 500 &&
     width === 16 * 256 && height === Math.ceil(count / 16) * 128;
 }
+
+// Re-anchor on real word boundaries and learn the pace of this particular voice.
+// Keep punctuation pauses out of the pace estimate and bound work on long turns.
+export function createSpeechClock(text:string,rate:number){
+  let scale=1/Math.max(.5,Math.min(2,rate));
+  let previous=-1,previousAt=0;
+  return (offset:number,at:number)=>{
+    if(previous>=0 && offset>previous){
+      const spoken=text.slice(previous,offset);
+      const last=estimateSpeech(spoken).at(-1);
+      const elapsed=at-previousAt;
+      if(last && elapsed>65 && elapsed<1200 && !/[.,!?;:]/.test(spoken)){
+        const measured=elapsed/(last[0]+last[1]);
+        scale=scale*.65+.35*Math.min(1.6,Math.max(.6,measured));
+      }
+    }
+    previous=offset;previousAt=at;
+    // If the browser has no word events, keep the entire initial timeline.
+    const cues:SpeechCue[]=estimateSpeech(text.slice(offset,offset?offset+140:undefined))
+      .map(([start,duration,id])=>[start*scale,duration*scale,id]);
+    return {at,cues};
+  };
+}

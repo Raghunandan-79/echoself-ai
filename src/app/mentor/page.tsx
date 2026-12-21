@@ -2,7 +2,7 @@
 
 import {fileFormat, readProject} from "@/lib/project-file";
 import CallLooks,{type CallLook} from "./CallLooks";
-import {estimateSpeech} from "@/lib/speech-motion";
+import {estimateSpeech,createSpeechClock} from "@/lib/speech-motion";
 import MentorCall from "./MentorCall";
 import {interviews,starter,validAnswers} from "@/lib/interviews";
 import {immediate} from "@/lib/guides";
@@ -67,7 +67,7 @@ export default function Mentor() {
         if (r!==role) switchRole(r);
       }}><GuideFace role={r} size={40}/><span>{guides[r].name}<small>{guides[r].role}</small></span></button>)}
     </nav>
-    {account!==null && <Workspace key={role+account} account={account} role={role} initialDraft={handoff} />}
+    {account!==null && <Workspace key={role+account} account={account} role={role} initialDraft={handoff}>
     {role !== "wellbeing" && <details className={s.handoff} key={"share"+role}>
       <summary>Prepare a handoff to another guide</summary>
       <p>Write only what you want the next guide to see. You can edit it again before sending. Chat history stays here.</p>
@@ -78,10 +78,12 @@ export default function Mentor() {
       <textarea aria-label="Handoff draft" placeholder="My goal and what I need help with…" maxLength={1200} value={summary} onChange={e=>setSummary(e.target.value)}/>
       <button disabled={!destination || !summary.trim()} onClick={()=>destination && switchRole(destination,summary)}>Review with {destination ? guides[destination].name : "next guide"} →</button>
     </details>}
+    </Workspace>}
   </main>;
 }
 
-function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;account:string}) {
+function Workspace({role,initialDraft,account,children}:{role:Role;initialDraft:string;account:string;children:React.ReactNode}) {
+  const [detailsOpen,setDetailsOpen]=useState(false);
   const project = role==="project";
   const key = account==="guest" ? (project ? "echoself.mentor.v1" : "echoself.guide." + role + ".v1") : "echoself.user."+account+"."+role;
   const [doc,setDoc]=useState<Material|null>(null);
@@ -91,6 +93,11 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
   const [answers,setAnswers]=useState<string[]|null>(null);
   const [look,setLook]=useState<CallLook>(role==="project"||role==="academic"?"preset_kabir":"preset_meera");
   const chooser=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    if(!chooser.current?.open||look==="illustrated")return;
+    const poses=new Image();
+    poses.src="/avatars/"+(look==="preset_kabir"?"kabir":"meera")+"-native.png";
+  },[look]);
   const pulse=useRef({at:0,cues:estimateSpeech("")});
   const [inCall,setInCall]=useState(false);
   const [photo,setPhoto]=useState("");
@@ -204,8 +211,8 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
   }, [ready, brief, messages, book, index, profile, answers]);
 
   useEffect(() => {
-    if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, busy]);
+    if (log.current) log.current.scrollTop = messages.some(m=>(m.section??-1)===index) ? log.current.scrollHeight : 0;
+  }, [messages, busy,index,detailsOpen]);
 
   function reset() {
     if (!window.confirm(project ? "Clear the brief, all stage notes, saved versions and conversation from this tab?" : "Clear this guide’s conversation from this tab?")) return;
@@ -247,7 +254,7 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
       setReading(index);setNotice("Generating authorised synthetic speech…");
       try{
         const r=await fetch("/api/mentor/voice",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({id:voice,text,authorized:true}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});
+          body:JSON.stringify({id:voice,text,authorized:true}),signal:AbortSignal.any([controller.signal,AbortSignal.timeout(inCall?5500:30000)])});
         if(!r.ok) throw Error();
         const clip=await r.json();
         if(controller.signal.aborted)return;
@@ -268,13 +275,14 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
     playback.current = utterance;
     utterance.lang = utterance.voice?.lang || "en-IN";
     utterance.rate = role === "wellbeing" ? 0.89 : role === "career" ? 1.03 : 0.96;
+    const clock=createSpeechClock(text,utterance.rate);
     function sync(offset:number){
       if(playback.current!==utterance)return;
       const remaining=text.slice(offset);
       if(inCall && look!=="illustrated"){
-        pulse.current={at:performance.now(),cues:estimateSpeech(remaining).map(([start,length,shape])=>[start/utterance.rate,length/utterance.rate,shape])};
+        pulse.current=clock(offset,performance.now());
       }
-      setWord(remaining.split(/\s/)[0]);
+      setWord(remaining.trimStart().split(/\s/)[0]);
     }
     utterance.onstart = () => sync(0);
     utterance.onboundary = e => { if (e.name==="word") sync(e.charIndex); };
@@ -325,7 +333,7 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
     pending.current = controller;
     const history = messages.filter(m => (m.section ?? -1) === index).slice(-6).map(({ role, content }) => ({ role, content }));
     setMessages(prev => [...prev.slice(-19), { role: "user", content: question, section: index }]);
-    const timer = setTimeout(() => controller.abort(), interview&&!retry ? 9000 : role==="wellbeing" ? 10000 : 32000);
+    const timer = setTimeout(() => controller.abort(), inCall&&!attachment ? 7600 : interview&&!retry ? 9000 : role==="wellbeing" ? 10000 : 32000);
     let reply = interview?starter(role,interview):localAnswer(role, {brief, question, history, stage:active});
     if(attachment) reply="I couldn’t inspect the image. Keep it attached to retry.";
     let imageReviewed=false;
@@ -333,7 +341,7 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
     let mode: Message["mode"] = "fallback";
     try {
       const response = await fetch("/api/mentor", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Guide-Retry": retry ? "1" : "0" },
+        method: "POST", headers: { "Content-Type": "application/json", "X-Mentor-Call":inCall?"1":"0", "X-Guide-Retry": retry ? "1" : "0" },
         body: JSON.stringify({ role, brief, question, history, interview, stage: interview?undefined:active, profile, image:attachment || undefined,material:doc&&!interview?retrieve(doc,question):undefined }), signal: controller.signal,
       });
       if (response.ok) ({ reply, mode, source, imageReviewed } = await response.json());
@@ -372,7 +380,14 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
         stopAudio();setInCall(false);setNotice("");
       }}/>}
     <div className={s.actions}>
-      <button className={s.videoCall} disabled={busy||!ready} onClick={()=>{stopAudio();setNotice("");chooser.current?.showModal();}}>
+      <button className={s.videoCall} disabled={busy||!ready} onClick={()=>{stopAudio();setNotice("");chooser.current?.showModal();
+        void import("./CallPortrait").catch(()=>{});
+        if(look!=="illustrated"){
+          const poses=new Image();
+          poses.src="/avatars/"+(look==="preset_kabir"?"kabir":"meera")+"-native.png";
+        }
+        window.speechSynthesis?.getVoices();
+        if(role!=="wellbeing")void fetch("/api/mentor/warm",{method:"POST",headers:{"X-Mentor-Call":"1"}}).catch(()=>{});}}>
         <Video size={17}/> Video call
       </button>
       {!stage && <button className={s.interview} disabled={busy||!ready} onClick={toggleInterview}>{interviewLabel}</button>}
@@ -387,7 +402,11 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
           {n > 0 && (isSaved(book[n-1]) ? <Check size={15} aria-label="Saved"/> : <span>0{n}</span>)}{name}
         </button>)}
     </nav>}
-    <div className={s.grid}>
+    <div className={s.mobileTabs}>
+      <button aria-pressed={!detailsOpen} onClick={()=>setDetailsOpen(false)}>Chat</button>
+      <button aria-pressed={detailsOpen} onClick={()=>setDetailsOpen(true)}>{project?"Project details":"Guide details"}</button>
+    </div>
+    <div className={s.grid} data-details={detailsOpen}>
       <aside className={s.brief}>
         {project && <div className={s.meet}>
           {!inCall && audio && <audio ref={clipRef} key={audio} src={audio} controls style={{width:"100%"}}
@@ -462,6 +481,7 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
         </>}
         </div>
         <small>{storageError ? "Tab storage unavailable. Export your notes before leaving." : "Saved in this tab only"}</small>
+        {children}
       </aside>
       <section className={s.chat} aria-label={person.role}>
         <div className={s.identity}>
@@ -486,12 +506,14 @@ function Workspace({role,initialDraft,account}:{role:Role;initialDraft:string;ac
           {busy && <p role="status">Preparing a reply…</p>}
         </div>
         <div className={s.tools}>
+          <div className={s.extras}>
           {answers ? <div className={s.progress}><span>Question {answers.length+1} of {plan.questions.length}</span><button onClick={toggleInterview}>Return to chat</button></div> :
           <div className={s.prompts}>{(stage ? [stage.prompt, "Review this stage"] : person.questions).map(q => <button disabled={busy || !ready} key={q} onClick={() => send(q)}>{q}</button>)}</div>}
           {project && !answers && !inCall && <ShowWork photo={photo} onPhoto={setPhoto}/>}
           {doc && <button onClick={()=>setDoc(null)}>Remove document · {doc.name}</button>}
+          </div>
           <form onSubmit={e => { e.preventDefault(); void send(draft); }}>
-            <textarea aria-label="Ask your mentor" placeholder={"Message " + person.name + "…"} value={draft} rows={2} maxLength={1200}
+            <textarea aria-label="Ask your mentor" placeholder={"Message " + person.name + "…"} value={draft} rows={1} maxLength={1200}
               onChange={e => setDraft(e.target.value)}
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void send(draft);} }}/>
             <button type="button" aria-label={listening ? "Stop dictation" : "Dictate question"} onClick={dictate}>{listening ? <Square size={17}/> : <Mic size={19}/>}</button>

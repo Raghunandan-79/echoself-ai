@@ -85,3 +85,19 @@ test("face smoothing follows elapsed time at different refresh rates", () => {
     expect(value).toBeCloseTo(1 - Math.exp(-.5 / .16), 6);
   }
 });
+
+import {createSpeechClock} from "./speech-motion";
+test("device mouth cues resync to measured pace and preserve closures",()=>{
+  const clock=createSpeechClock("boom boom boom",1);
+  const first=clock(0,100);
+  const next=clock(5,480);
+  expect(next.at).toBe(480);
+  expect(next.cues[0][1]).toBeGreaterThan(first.cues[0][1]);
+  expect(timedMouth(next.cues,15)[0]).toBe(0);
+  expect(timedMouth(next.cues,115)[1]).toBeLessThan(0);
+});
+test("punctuation pauses do not slow subsequent speech",()=>{
+  const clock=createSpeechClock("go. go",1);
+  clock(0,0);
+  expect(clock(4,900).cues).toEqual(estimateSpeech("go"));
+});

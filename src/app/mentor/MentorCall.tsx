@@ -83,7 +83,7 @@ export default function MentorCall(p:Props){
     async function transcribe(blob:Blob){
       setProcessing(true);
       try{
-        const res=await fetch("/api/mentor/listen",{method:"POST",body:blob,signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(30000)])});
+        const res=await fetch("/api/mentor/listen",{method:"POST",body:blob,signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(12000)])});
         if(!res.ok)throw Error();
         const {text}=await res.json();
         if(cancelled())return;
@@ -113,7 +113,7 @@ export default function MentorCall(p:Props){
         const pause=p.busy||p.reading||waiting;
         stream.getAudioTracks()[0].enabled=!pause;
         if(pause){
-          resumeAt=now+320;
+          resumeAt=now+200;
           if(rec?.state==="recording"){rec.ondataavailable=null;rec.stop();setHeard(false);}
           return;
         }
@@ -133,13 +133,13 @@ export default function MentorCall(p:Props){
           last=now;
           if(++voiced===3)setHeard(true);
         }
-        if(voiced>=3 && (now-last>750||now-started>28000)){
+        if(voiced>=3 && (now-last>(voiced>14?540:440)||now-started>28000)){
           waiting=true;setHeard(false);
           rec.ondataavailable=e=>{
             if(!cancelled())void transcribe(e.data).finally(()=>{waiting=false;});
           };
           rec.stop();
-        }else if(voiced<3 && now-started>3500 && now-last>400)rec.stop();
+        }else if(voiced<3 && now-started>1800 && now-last>400)rec.stop();
       },60);
     }
     void start().catch(fail);

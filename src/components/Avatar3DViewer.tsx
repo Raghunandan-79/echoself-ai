@@ -277,7 +277,12 @@ export function Avatar3DViewer({
     let portraitEyes: [number, number][] = [];
     let pixelWidth = width;
     let pixelHeight = height;
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    // Supersample small call tiles, without oversizing the backing store on desktop.
+    const density=(w:number,h:number)=>Math.max(1, Math.min(
+      2, Math.max(window.devicePixelRatio || 1, companion ? 1.6 : 1),
+      Math.sqrt(1050000 / Math.max(1,w*h))
+    ));
+    let pixelRatio=density(width,height);
 
     const startCanvasFallback = () => {
       if (disposed || fallbackAttempted) return;
@@ -372,7 +377,8 @@ export function Avatar3DViewer({
           return;
         }
         texture.colorSpace = THREE.SRGBColorSpace;
-        texture.minFilter = THREE.LinearFilter;
+        texture.minFilter = THREE.LinearMipmapLinearFilter;
+        texture.anisotropy = Math.min(4,renderer?.capabilities.getMaxAnisotropy()??1);
         texture.magFilter = THREE.LinearFilter;
 
         const imgW = landmarks?.width || (texture.image as HTMLImageElement)?.width || 540;
@@ -385,7 +391,7 @@ export function Avatar3DViewer({
         const planeW = Math.max(visW * 1.06, visH * imgAspect * 1.04);
         const planeH = planeW / imgAspect;
 
-        const geom = new THREE.PlaneGeometry(planeW, planeH, 80, 80);
+        const geom = new THREE.PlaneGeometry(planeW, planeH, 112, 112);
         const pos = geom.attributes.position as THREE.BufferAttribute;
         const uv = geom.attributes.uv as THREE.BufferAttribute;
         const count = pos.count;
@@ -592,6 +598,7 @@ vec3 speechTile(float index, vec2 uv) {
     let smoothBrowL = 0.12;
     let smoothEyeOpen = 0.04;
     let smoothJawBias = 0;
+    let smileAtCorners = 0;
     let smoothExprPitch = 0;
     let smoothExprYaw = 0;
     let smoothExprRoll = 0;
@@ -606,7 +613,7 @@ vec3 speechTile(float index, vec2 uv) {
     const animate = () => {
       if (disposed) return;
       frameId = requestAnimationFrame(animate);
-      if (replyVideoRef.current?.dataset.playing === "true") return;
+      if (document.hidden || replyVideoRef.current?.dataset.playing === "true") return;
 
       const t = (performance.now() - clockStart) * 0.001;
       const curState = stateRef.current;
@@ -702,7 +709,9 @@ vec3 speechTile(float index, vec2 uv) {
       }
       let blinkVal = 0;
       if (t <= blinkEndAt) {
-        blinkVal = Math.sin(((blinkEndAt - t) / 0.16) * Math.PI);
+        const phase=1-(blinkEndAt-t)/.16;
+        const closure=phase<.36?phase/.36:(1-phase)/.64;
+        blinkVal = closure*closure*(3-2*closure);
       }
 
       // Dynamic micro-expression life blended with active ExpressionProfile
@@ -751,8 +760,10 @@ vec3 speechTile(float index, vec2 uv) {
         const pos = photoMesh.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pos.array as Float32Array;
         const effJaw = effOralOpen;
-        const jawDrop = effJaw * faceHeightWorld * .021;
-        const cornerLift = smoothSmile * faceHeightWorld * .014 * (1 - strength.value);
+        const jawDrop = effJaw * faceHeightWorld * .028;
+        // Avoid snapping the mouth corners back between individual speech poses.
+        smileAtCorners += ((curState==="SPEAKING" ? 0 : smoothSmile) - smileAtCorners)*easeTime(dt,.11);
+        const cornerLift = smileAtCorners * faceHeightWorld * .012;
         const cheekLift = smoothCheekSquint * faceHeightWorld * 0.018;
         const lowerLidLift = (smoothCheekSquint * .009 + blinkVal * .009) * faceHeightWorld;
         const browAmp = faceHeightWorld * 0.034;
@@ -840,7 +851,13 @@ vec3 speechTile(float index, vec2 uv) {
       pixelHeight = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer?.setSize(w, h, false);
+      // Preserve the crop across mobile rotation and changes in call controls.
+      if(companion){
+        const fit=Math.max(camera.aspect*1.06,1.04)/Math.max(viewAspect*1.06,1.04);
+        rootGroup.scale.setScalar(fit);
+      }
+      pixelRatio=density(w,h);
+      renderer?.setDrawingBufferSize(w,h,pixelRatio);
       if (fallbackCanvas) {
         fallbackCanvas.width = Math.round(w * pixelRatio);
         fallbackCanvas.height = Math.round(h * pixelRatio);
