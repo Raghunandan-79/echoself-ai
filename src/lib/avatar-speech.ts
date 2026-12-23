@@ -8,6 +8,7 @@ import { isPreset } from "./avatar-presets";
 import { synthesizeDgxTts } from "./dgx";
 import { renderLocalLipSync, synthesizeLocalSpeech } from "./local-engine";
 import { getLocalClone } from "./local-voices";
+import { estimateSpeech } from "./speech-motion";
 import type { AvatarProfile, SpeechCue } from "./types";
 
 const execFileAsync = promisify(execFile);
@@ -68,9 +69,11 @@ async function synthesizeWindowsLocalVoice(params: {
     // PowerShell 7 can use the newer speech runtime when desktop SAPI fails.
     const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(psScript, "utf16le").toString("base64")];
     const run = (shell: string) => execFileAsync(shell, args, {
-      timeout: Math.max(1, (params.timeoutMs ?? 6000) - (Date.now() - started)), windowsHide: true,
+      timeout: Math.max(1, (params.timeoutMs ?? 15000) - (Date.now() - started)), windowsHide: true,
     });
-    const { stdout } = await run("pwsh").catch(() => run("powershell"));
+    const { stdout } = await (process.platform === "win32"
+      ? run("powershell").catch(() => run("pwsh"))
+      : run("pwsh").catch(() => run("powershell")));
     const speechCues: SpeechCue[] = [];
     for (const row of stdout.split(/\r?\n/)) {
       if (!/^\d+,\d+,\d+$/.test(row)) continue;
@@ -152,6 +155,7 @@ export async function synthesizeAvatarSpeechAndVideo(params: {
       return { ok: false, error: synth.error || "Local voice synthesis failed." };
     }
     ttsLatencyMs = synth.latencyMs ?? 0;
+    speechCues = estimateSpeech(cleanText);
   } else {
     const isIndic = /^(hi_|doi_|ur_|ks_)/.test(voiceId);
     const tts = await synthesizeDgxTts({

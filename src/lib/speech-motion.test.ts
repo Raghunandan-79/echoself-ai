@@ -1,9 +1,28 @@
 /// <reference types="bun" />
 import { expect, test } from "bun:test";
-import { acousticMouth, audibleMediaTime, easeTime, estimateSpeech, speechEnvelope, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, estimateSpeech, kabirMouthMorph, kabirMouthTransition, kabirSpeechFrame, speechEnvelope, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "./speech-motion";
 import type { SpeechCue } from "./types";
 
 const cues: SpeechCue[] = [[30, 70, 21], [100, 180, 2], [280, 90, 21], [370, 120, 7], [490, 100, 6]];
+
+test("Kabir shows a sealed lip pose immediately at M, B and P cues", () => {
+  expect(kabirSpeechFrame(cues, 279, .71, .16, .4)).toBe(72);
+  expect(kabirSpeechFrame(cues, 280, .71, .16, .4)).toBe(21);
+  expect(kabirSpeechFrame(cues, 400, .25, -.92, .05)).toBe(14);
+  expect(kabirSpeechFrame([[0, 80, 0]], 40, .42, .12, .4)).toBe(0);
+  expect(kabirSpeechFrame([[0, 80, 17]], 40, .18, .28, .75)).toBe(22);
+});
+
+test("Kabir closes gradually before a plosive and stays sealed at the cue boundary", () => {
+  const before = kabirMouthTransition(cues, 265, 8);
+  const near = kabirMouthTransition(cues, 275, 8);
+  const boundary = kabirMouthTransition(cues, 280, 8);
+  expect(before).toMatchObject({ from: 8, to: 21 });
+  expect(near.weight).toBeGreaterThan(before.weight);
+  expect(kabirMouthMorph(before.from, before.to, before.weight).gap).toBeGreaterThan(0);
+  expect(kabirMouthMorph(near.from, near.to, near.weight).gap).toBeLessThan(4);
+  expect(kabirMouthMorph(boundary.from, boundary.to, boundary.weight)).toMatchObject({ frame: 21, gap: 0 });
+});
 
 test("decoded audio drives fallback poses on its own clock and rests during pauses", () => {
   const pcm = new Float32Array(1600);

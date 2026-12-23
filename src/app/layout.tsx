@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "EchoSelf - Academic Platform",
+  title: "EchoSelf · Pitch Studio",
   description:
-    "Plan your studies, develop projects, explore career paths and manage faculty reviews.",
+    "Rehearse your project pitch aloud, take questions and get feedback from a voice coach.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -16,3 +16,4 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     </html>
   );
 }
+

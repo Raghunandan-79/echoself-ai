@@ -83,6 +83,25 @@ def speech_activity(rms):
     return active
 
 
+def _speech_weights(rms):
+    """Smooth onset/offset weights so lips transition cleanly into resting closure."""
+    active = speech_activity(rms)
+    weights = active.astype(np.float32)
+    n = len(weights)
+    for i in range(n):
+        if weights[i] > 0:
+            continue
+        prev_on = i > 0 and active[i - 1]
+        next_on = i + 1 < n and active[i + 1]
+        if prev_on and next_on:
+            weights[i] = 0.72
+        elif prev_on or next_on:
+            weights[i] = 0.45
+        elif (i > 1 and active[i - 2]) or (i + 2 < n and active[i + 2]):
+            weights[i] = 0.18
+    return weights
+
+
 # Each 96x64 tile covers a 360x240 area of the source portrait. Matching the
 # surrounding skin before compositing keeps the edges still between syllables.
 def tiles(session, name, windows, rms):
@@ -93,16 +112,26 @@ def tiles(session, name, windows, rms):
     map_y = (my - 120 - y + (yy + .5) * 3.75) * 96 / side - .5
     radius = np.hypot((xx - 47.5) / 46, (yy - 34) / 28)
     ring = (radius > .84) & (radius < 1.0)
+    cavity_mask = (radius < .74).astype(np.float32)
     base = original[ring].mean(axis=0)
-    active = speech_activity(rms)
+    weights = _speech_weights(rms)
     for i, frame in enumerate(infer(session, name, windows)):
-        if not active[i]:
-            yield original
+        weight = float(weights[i])
+        if weight <= 0.0:
+            yield original, 0.0
             continue
-        patch = cv2.remap(frame, map_x, map_y, cv2.INTER_CUBIC)
-        patch = cv2.addWeighted(patch, 1.43, cv2.GaussianBlur(patch, (0, 0), 1.35), -.43, 0)
+        patch = cv2.remap(frame, map_x, map_y, cv2.INTER_CUBIC).astype(np.float32)
+        # Sharpen luminance without boosting chroma noise inside the oral shadow.
+        luma = patch[:, :, 0] * .114 + patch[:, :, 1] * .587 + patch[:, :, 2] * .299
+        luma_detail = (luma - cv2.GaussianBlur(luma, (0, 0), 1.35)) * .44
+        patch = np.clip(patch + luma_detail[..., None], 0, 255)
         delta = np.clip(base - patch[ring].mean(axis=0), -18, 18)
-        yield np.clip(patch + delta, 0, 255).astype(np.uint8)
+        patch = np.clip(patch + delta, 0, 255)
+        # Suppress Wav2Lip violet/blue tint in deep dark mouth interior shadows.
+        dark = np.clip((86.0 - luma) / 56.0, 0.0, 1.0) * cavity_mask
+        warm_cap = np.minimum(patch[:, :, 1], patch[:, :, 2]) * 1.02 + 2.0
+        patch[:, :, 0] = np.minimum(patch[:, :, 0], patch[:, :, 0] * (1.0 - dark) + warm_cap * dark)
+        yield np.clip(patch, 0, 255).astype(np.uint8), weight
 
 
 @lru_cache(maxsize=2)
@@ -133,10 +162,10 @@ def restore_tiles(name, patches):
     """Add detail without replacing the current speech shape with a key pose."""
     grey, features, high, coords, sample = detail_bank(name)
     mx, my, *_ = PORTRAITS[name]
-    for patch in patches:
-        # tiles returns the cached portrait itself during silence.
-        if patch is resting_mouth(name, 1):
-            yield portrait(name)[my-52:my+76, mx-128:mx+128]
+    resting_native = portrait(name)[my-52:my+76, mx-128:mx+128]
+    for patch, weight in patches:
+        if weight <= 0.0:
+            yield resting_native
             continue
         target = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
         scores = np.mean((features - target[21:48:2, 17:79:2]) ** 2, axis=(1, 2))
@@ -149,8 +178,15 @@ def restore_tiles(name, patches):
         predicted = cv2.remap(patch, sample, None, cv2.INTER_CUBIC)
         aligned = cv2.remap(grey[best], sample + displacement, None, cv2.INTER_CUBIC)
         difference = cv2.absdiff(cv2.remap(target, sample, None, cv2.INTER_CUBIC), aligned)
-        agreement = np.clip(1 - difference.astype(np.float32) / 38, 0, 1)
-        yield _transfer_detail(predicted, sharp, agreement)
+        agreement = cv2.GaussianBlur(np.clip(1 - difference.astype(np.float32) / 38, 0, 1), (0, 0), 1.2)
+        restored = _transfer_detail(predicted, sharp, agreement)
+        if weight < 0.999:
+            restored = np.clip(
+                restored.astype(np.float32) * weight + resting_native.astype(np.float32) * (1.0 - weight),
+                0,
+                255,
+            ).astype(np.uint8)
+        yield restored
 
 
 def render_sheet(session, name, path):
@@ -169,22 +205,8 @@ def render_sheet(session, name, path):
     return jpg.tobytes(), count
 
 
-VIDEO_SIZE = 864
+VIDEO_SIZE = 720
 EYES = {"kabir": ((515, 524), (763, 522)), "meera": ((522, 517), (753, 522))}
-
-
-def _between_frames(previous, following, coords):
-    """Interpolate corresponding texture and retain one surface at occlusions."""
-    def grey(frame):
-        return cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (128, 64), interpolation=cv2.INTER_AREA)
-    flow = cv2.calcOpticalFlowFarneback(grey(previous), grey(following), None, .5, 2, 13, 2, 5, 1.1, 0)
-    half_step = cv2.resize(np.clip(flow, -6, 6), (256, 128))
-    first = cv2.remap(previous, coords - half_step, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    second = cv2.remap(following, coords + half_step, None, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    difference = np.max(cv2.absdiff(first, second), axis=2)
-    # A new tooth or the inside of the mouth can be visible in just one frame.
-    weight = (np.clip(1 - difference.astype(np.float32) / 42, 0, 1) * .5)[..., None]
-    return np.rint(first * (1 - weight) + second * weight).astype(np.uint8)
 
 
 def _blink_eyes(frame, eyes, strength):
@@ -216,46 +238,66 @@ def _video_frames(session, name, path):
     radius = np.hypot((x - 128) / 124, (y - 52) / np.where(y < 52, 48, 72))
     edge = np.clip((1 - radius) / .28, 0, 1)
     alpha = (edge * edge * (3 - 2 * edge)).astype(np.float32)[..., None]
-    coords = np.dstack((x, y))
     base_mouth = photo[top:top+height, left:left+width] * (1 - alpha)
+    face_top, face_bottom = my - 310, my + 200
+    face_left, face_right = mx - 255, mx + 255
+    fy, fx = np.mgrid[face_top:face_bottom, face_left:face_right].astype(np.float32)
+    dx, dy = fx - mx, fy - my
+    # Keep the predicted lips registered while the surrounding skin follows
+    # the jaw. Smooth fields reach zero at the edge of the face crop.
+    edges = np.clip((255 - abs(dx)) / 40, 0, 1) * np.clip((my + 200 - fy) / 25, 0, 1)
+    jaw = (np.exp(-(dx / 174) ** 4 - ((dy - 119) / 69) ** 2) * edges).astype(np.float32)
+    cheek = np.exp(-((abs(dx) - 133) / 42) ** 2 - (dy / 75) ** 2) * edges
+    brow = np.exp(-((abs(dx) - 112) / 76) ** 2 - ((dy + 278) / 25) ** 2)
+    brow *= np.clip((fy - face_top) / 25, 0, 1) * edges
+    brows = brow.astype(np.float32)
+    jaw_and_cheek = jaw * 17 + cheek.astype(np.float32) * 4
+    lateral = (np.sign(dx) * cheek).astype(np.float32)
     eyes = EYES[name]
     pivot = (photo_width / 2, photo_height * .44)
     offset = np.array((VIDEO_SIZE / 2 - pivot[0], VIDEO_SIZE * .44 - pivot[1]))
 
+    jaw_open = 0.0
+    phrase_energy = 0.0
     def frame(tile, moment, speaking):
-        t = moment / (FPS * 2)
+        nonlocal jaw_open, phrase_energy
+        t = moment / FPS
         face = photo.copy()
         if speaking:
             face[top:top+height, left:left+width] = tile * alpha + base_mouth
+        # The dark opening in the model frame provides a jaw cue. Measure
+        # only inside Kabir's lip contour to ignore shadows beside the lips.
+        aperture = np.count_nonzero(tile[48:92, 64:192].mean(axis=2) < 80) / 930 if speaking else 0
+        jaw_open += (min(1, aperture) - jaw_open) * (.70 if speaking else .84)
+        phrase_energy += (jaw_open - phrase_energy) * .17
+        accent = max(0, jaw_open - phrase_energy)
+        map_x = (fx - lateral * (jaw_open * 4)).astype(np.float32, copy=False)
+        map_y = (fy - jaw_open * jaw_and_cheek + brows * (accent * 8 + phrase_energy * 2)).astype(np.float32, copy=False)
+        face[face_top:face_bottom, face_left:face_right] = cv2.remap(
+            face, map_x, map_y, cv2.INTER_LINEAR,
+        )
         blink = (t + 1.7) % 3.6
         if blink < .16:
             _blink_eyes(face, eyes, math.sin(math.pi * blink / .16))
-        angle = .6 * math.sin(t * 1.1) + .25 * math.sin(t * 2.3)
+        angle = .75 * math.sin(t * 1.1) + .35 * math.sin(t * 2.3) + .42 * phrase_energy
         zoom = scale * (1.034 + .006 * math.sin(t * 1.7))
         movement = cv2.getRotationMatrix2D(pivot, angle, zoom)
-        movement[:, 2] += offset + (4 * math.sin(t * .83), 2.8 * math.cos(t * 1.31))
+        movement[:, 2] += offset + (4 * math.sin(t * .83), 2.8 * math.cos(t * 1.31) + phrase_energy * 4)
         # Composite on the native portrait and resample once after head movement.
-        return cv2.warpAffine(face, movement, (VIDEO_SIZE, VIDEO_SIZE), flags=cv2.INTER_CUBIC,
+        return cv2.warpAffine(face, movement, (VIDEO_SIZE, VIDEO_SIZE), flags=cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_REFLECT_101)
 
     active = speech_activity(rms)
     restored = restore_tiles(name, tiles(session, name, windows, rms))
-    previous = next(restored)
-    for i, tile in enumerate(restored, 1):
-        speaking = active[i-1]
-        yield frame(previous, 2 * i - 2, speaking)
-        middle = _between_frames(previous, tile, coords) if speaking and active[i] else previous
-        yield frame(middle, 2 * i - 1, speaking)
-        previous = tile
-    yield frame(previous, len(windows) * 2 - 2, active[-1])
-    yield frame(previous, len(windows) * 2 - 1, active[-1])
+    for index, tile in enumerate(restored):
+        yield frame(tile, index, active[index])
 
 
 def render_speech_video(session, name, path, *, with_audio=False):
     """Stream an MP4 so playback can start before the final frame is ready."""
     command = ["ffmpeg", "-v", "error", "-nostdin", "-f", "rawvideo",
                "-pixel_format", "bgr24", "-video_size", f"{VIDEO_SIZE}x{VIDEO_SIZE}",
-               "-framerate", str(FPS * 2), "-i", "pipe:0"]
+               "-framerate", str(FPS), "-i", "pipe:0"]
     if with_audio:
         command += ["-i", str(path), "-map", "0:v:0", "-map", "1:a:0",
                     "-c:a", "aac", "-ar", "48000", "-b:a", "96k"]
@@ -292,7 +334,10 @@ def render_speech_video(session, name, path, *, with_audio=False):
         try:
             while chunk := process.stdout.read1(64 * 1024):
                 yield chunk
-            if process.wait(timeout=8) != 0 or failures:
+            result = process.wait(timeout=8)
+            if failures:
+                raise ValueError("Could not generate portrait frames") from failures[0]
+            if result != 0:
                 raise ValueError("Could not encode portrait video")
         finally:
             stopped.set()

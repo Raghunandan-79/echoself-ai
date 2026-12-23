@@ -1,3 +1,5 @@
+import type { kabirMouthMorph } from "./speech-motion";
+
 type Point = readonly [number, number];
 
 export function createPortraitCanvas(canvas: HTMLCanvasElement) {
@@ -50,11 +52,12 @@ export function createPortraitCanvas(canvas: HTMLCanvasElement) {
   eyeMaskContext.fillRect(-1, -1, 2, 2);
 
   return ({
-    photo, sheet, columns, frame, strength, mouthCenter, eyes, blink, yaw, pitch, roll, breath,
+    photo, sheet, columns, frame, strength, mouthCenter, eyes, blink, yaw, pitch, roll, breath, morph,
   }: {
     photo: HTMLImageElement; sheet?: HTMLImageElement; columns: number; frame: number;
     strength: number; mouthCenter: Point; eyes: Point[]; blink: number;
     yaw: number; pitch: number; roll: number; breath: number;
+    morph?: ReturnType<typeof kabirMouthMorph>;
   }) => {
     const w = canvas.width;
     const h = canvas.height;
@@ -71,7 +74,26 @@ export function createPortraitCanvas(canvas: HTMLCanvasElement) {
 
     if (sheet && strength > 0) {
       layer.clearRect(0, 0, 256, 128);
-      layer.drawImage(sheet, frame % columns * 256, Math.floor(frame / columns) * 128, 256, 128, 0, 0, 256, 128);
+      const tileX = frame % columns * 256;
+      const tileY = Math.floor(frame / columns) * 128;
+      if (morph && (Math.abs(morph.gap - morph.sourceGap) > .1 || Math.abs(morph.width - morph.sourceWidth) > .002)) {
+        const seam = 61;
+        for (let row = 0; row < 128; row += 2) {
+          const y = row + 1 - seam;
+          const side = y < 0 ? .27 : .73;
+          const edge = morph.gap * side;
+          const sourceEdge = morph.sourceGap * side;
+          const outside = Math.max(0, Math.abs(y) - edge);
+          const sampleY = Math.abs(y) < edge
+            ? y * sourceEdge / edge
+            : y + Math.sign(y) * (sourceEdge - edge) * Math.exp(-outside * outside / 420);
+          const sample = Math.min(126, Math.max(0, seam + sampleY - 1));
+          const scale = 1 + (morph.width / morph.sourceWidth - 1) * Math.exp(-y * y / 510);
+          layer.drawImage(sheet, tileX, tileY + sample, 256, 2, 128 * (1 - scale), row, 256 * scale, 2);
+        }
+      } else {
+        layer.drawImage(sheet, tileX, tileY, 256, 128, 0, 0, 256, 128);
+      }
       layer.globalCompositeOperation = "destination-in";
       layer.drawImage(mask, 0, 0);
       layer.globalCompositeOperation = "source-over";

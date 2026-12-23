@@ -208,6 +208,17 @@ async function dgxFetch(
   const url = new URL(urlString);
   const method = options.method || "GET";
   const totalTimeoutMs = options.timeoutMs ?? 20000;
+  // Let Node apply its configured HTTPS proxy and NO_PROXY exclusions.
+  if (process.env.NODE_USE_ENV_PROXY === "1" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
+    const res = await fetch(url, {
+      method, headers: options.headers,
+      body: Buffer.isBuffer(options.body) ? new Uint8Array(options.body) : options.body,
+      redirect:"error", cache:"no-store", signal:AbortSignal.timeout(totalTimeoutMs),
+    });
+    const buffer=Buffer.from(await res.arrayBuffer());
+    return {ok:res.ok,status:res.status,contentType:res.headers.get("content-type")||"",buffer,
+      text:()=>buffer.toString("utf8"),json:<T>()=>JSON.parse(buffer.toString("utf8")) as T};
+  }
   const { bodyBuf, headers } = await serializeBody(options.body, options.headers || {});
   // Use the system resolver first, including campus VPN and split DNS.
   const deadline = Date.now() + totalTimeoutMs;
@@ -366,6 +377,7 @@ export async function callDgxChat(params: {
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
+  fastJson?: boolean;
   timeoutMs?: number;
 }): Promise<{
   ok: boolean;
@@ -400,6 +412,7 @@ export async function callDgxChat(params: {
         messages: params.messages,
         temperature: params.temperature ?? 0.5,
         max_tokens: params.maxTokens ?? 700,
+        ...(params.fastJson ? {response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}} : {}),
       }),
       timeoutMs: params.timeoutMs ?? 22000,
     });

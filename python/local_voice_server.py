@@ -105,23 +105,213 @@ def get_chatterbox():
                 # Enrolment only needs the speech encoder. Saved profiles skip it.
                 return LazySession(lambda: self._open_model(filename))
 
-            def _open_model(self, filename):
+            def _open_model(self, filename, force_cpu=False):
                 import onnxruntime as ort
                 path = os.path.join(self.output_dir, "onnx", filename)
                 if os.path.isfile(path) and os.path.isfile(path + "_data"):
                     options = ort.SessionOptions()
-                    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
-                    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                    options.intra_op_num_threads = min(6, os.cpu_count() or 4)
                     if filename == "conditional_decoder.onnx":
                         # Skip expensive memory reuse planning on the large decoder
-                        # graph, but keep convolution prepacking across replies.
+                        # graph, and offload flow matching to DirectML GPU when present.
                         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
                         options.enable_mem_reuse = False
+                        providers = (
+                            ["DmlExecutionProvider", "CPUExecutionProvider"]
+                            if not force_cpu and "DmlExecutionProvider" in ort.get_available_providers()
+                            else ["CPUExecutionProvider"]
+                        )
+                        return ort.InferenceSession(path, options, providers=providers)
+                    options.add_session_config_entry("session.intra_op.allow_spinning", "1")
                     return ort.InferenceSession(path, options, providers=["CPUExecutionProvider"])
                 return super()._download_and_get_session(filename)
 
+            def get_cpu_decoder(self):
+                sess = getattr(self, "_cpu_decoder_session", None)
+                if sess is None:
+                    sess = self._open_model("conditional_decoder.onnx", force_cpu=True)
+                    self._cpu_decoder_session = sess
+                return sess
+
+            def generate_chunk(
+                self,
+                text: str,
+                cond_emb,
+                prompt_token,
+                ref_x_vector,
+                prompt_feat,
+                max_new_tokens: int,
+                exaggeration: float,
+            ):
+                from chatterbox_onnx import START_SPEECH_TOKEN, STOP_SPEECH_TOKEN
+
+                encoding = self.tokenizer.encode(text)
+                input_ids = np.array([encoding.ids], dtype=np.int64)
+                position_ids = np.where(
+                    input_ids >= START_SPEECH_TOKEN,
+                    0,
+                    np.arange(input_ids.shape[1])[np.newaxis, :] - 1,
+                )
+                ort_embed_tokens_inputs = {
+                    "input_ids": input_ids,
+                    "position_ids": position_ids,
+                    "exaggeration": np.array([exaggeration], dtype=np.float32),
+                }
+                generate_tokens = np.array([[START_SPEECH_TOKEN]], dtype=np.int64)
+                past_key_values = None
+                attention_mask = None
+
+                for i in range(max_new_tokens):
+                    inputs_embeds = self.embed_tokens_session.run(None, ort_embed_tokens_inputs)[0]
+                    if i == 0:
+                        inputs_embeds = np.concatenate((cond_emb, inputs_embeds), axis=1)
+                        batch_size, seq_len, _ = inputs_embeds.shape
+                        past_key_values = {
+                            f"past_key_values.{layer}.{kv}": np.zeros(
+                                [batch_size, self.num_key_value_heads, 0, self.head_dim], dtype=np.float32
+                            )
+                            for layer in range(self.num_hidden_layers)
+                            for kv in ("key", "value")
+                        }
+                        attention_mask = np.ones((batch_size, seq_len), dtype=np.int64)
+
+                    logits, *present_key_values = self.llama_with_past_session.run(
+                        None,
+                        dict(inputs_embeds=inputs_embeds, attention_mask=attention_mask, **past_key_values),
+                    )
+                    logits = logits[:, -1, :]
+                    next_token_logits = self.repetition_processor(generate_tokens[:, -1:], logits)
+                    next_token = np.argmax(next_token_logits, axis=-1, keepdims=True).astype(np.int64)
+                    generate_tokens = np.concatenate((generate_tokens, next_token), axis=-1)
+                    if (next_token.flatten() == STOP_SPEECH_TOKEN).all():
+                        break
+                    position_ids = np.full((input_ids.shape[0], 1), i + 1, dtype=np.int64)
+                    ort_embed_tokens_inputs["input_ids"] = next_token
+                    ort_embed_tokens_inputs["position_ids"] = position_ids
+                    attention_mask = np.concatenate(
+                        [attention_mask, np.ones((batch_size, 1), dtype=np.int64)], axis=1
+                    )
+                    for j, key in enumerate(past_key_values):
+                        past_key_values[key] = present_key_values[j]
+
+                # Keep conditioning compact (~2.6s acoustic prompt) so single 160-char turns fit fast in 4GB DirectML VRAM.
+                pt = prompt_token[:, :64]
+                pf = prompt_feat[:, : int(pt.shape[1] * 2), :]
+                speech_tokens = generate_tokens[:, 1:-1]
+                if speech_tokens.shape[1] < 4:
+                    speech_tokens = generate_tokens[:, 1:]
+                full_tokens = np.concatenate([pt, speech_tokens], axis=1)
+                dec_input = {
+                    "speech_tokens": full_tokens,
+                    "speaker_embeddings": ref_x_vector,
+                    "speaker_features": pf,
+                }
+                try:
+                    wav = self.cond_decoder_session.run(None, dec_input)[0]
+                except Exception:
+                    wav = self.get_cpu_decoder().run(None, dec_input)[0]
+                return np.squeeze(wav, axis=0)
+
         _chatterbox = CachedChatterbox(quantized=True)
     return _chatterbox
+
+
+def _split_tts_chunks(text: str, max_chars: int = 160) -> list[str]:
+    import re
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    chunks: list[str] = []
+    current = ""
+    for sent in sentences:
+        if len(sent) > max_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            parts = [p.strip() for p in re.split(r"(?<=[,;:])\s+", sent) if p.strip()]
+            buf = ""
+            for part in parts:
+                if len(part) > max_chars:
+                    if buf:
+                        chunks.append(buf)
+                        buf = ""
+                    words = part.split(" ")
+                    cur_w = ""
+                    for w in words:
+                        nxt = f"{cur_w} {w}".strip()
+                        if len(nxt) <= max_chars:
+                            cur_w = nxt
+                        else:
+                            if cur_w:
+                                chunks.append(cur_w)
+                            cur_w = w
+                    if cur_w:
+                        buf = cur_w
+                else:
+                    nxt = f"{buf} {part}".strip()
+                    if len(nxt) <= max_chars:
+                        buf = nxt
+                    else:
+                        if buf:
+                            chunks.append(buf)
+                        buf = part
+            if buf:
+                chunks.append(buf)
+        else:
+            nxt = f"{current} {sent}".strip()
+            if len(nxt) <= max_chars:
+                current = nxt
+            else:
+                if current:
+                    chunks.append(current)
+                current = sent
+    if current:
+        chunks.append(current)
+    return chunks or [cleaned[:max_chars]]
+
+
+def warmup_chatterbox():
+    try:
+        cache_onnx = os.path.expanduser(os.path.join("~", ".cache", "chatterbox_onnx", "onnx"))
+        if not os.path.isfile(os.path.join(cache_onnx, "conditional_decoder.onnx")):
+            return
+        with _tts_lock:
+            cb = get_chatterbox()
+            # Force-load LM + DirectML decoder and compile GPU shaders before the first user reply.
+            dummy_ids = np.array([[1]], dtype=np.int64)
+            _ = cb.embed_tokens_session.run(
+                None,
+                {
+                    "input_ids": dummy_ids,
+                    "position_ids": np.array([[0]], dtype=np.int64),
+                    "exaggeration": np.array([0.5], dtype=np.float32),
+                },
+            )
+            _ = cb.llama_with_past_session.run(
+                None,
+                dict(
+                    inputs_embeds=np.zeros((1, 2, 1024), dtype=np.float32),
+                    attention_mask=np.ones((1, 2), dtype=np.int64),
+                    **{
+                        f"past_key_values.{l}.{kv}": np.zeros([1, 16, 0, 64], dtype=np.float32)
+                        for l in range(30)
+                        for kv in ("key", "value")
+                    },
+                ),
+            )
+            _ = cb.cond_decoder_session.run(
+                None,
+                {
+                    "speech_tokens": np.full((1, 48), 500, dtype=np.int64),
+                    "speaker_embeddings": np.zeros((1, 192), dtype=np.float32),
+                    "speaker_features": np.zeros((1, 64, 80), dtype=np.float32),
+                },
+            )
+    except Exception:
+        pass
 
 
 def get_whisper():
@@ -279,17 +469,24 @@ def synthesize_tts(req: TtsRequest):
                         prompt_feat=prompt_feat,
                     )
 
-            # Tight token budget (~25 speech tokens/s) so short conversational turns stay snappy on CPU
-            est_tokens = max(52, min(int(req.max_new_tokens), max(60, int(len(clean_text) * 3.2))))
-            wav = cb._generate_waveform(
-                clean_text,
-                cond_emb,
-                prompt_token,
-                ref_x_vector,
-                prompt_feat,
-                est_tokens,
-                float(req.exaggeration),
-            )
+            chunks = _split_tts_chunks(clean_text, 160)
+            wav_parts: list[np.ndarray] = []
+            gap = np.zeros(int(S3GEN_SR * 0.02), dtype=np.float32)
+            for idx, chunk in enumerate(chunks):
+                est_tokens = max(48, min(200, int(len(chunk) * 2.0) + 28))
+                part = cb.generate_chunk(
+                    chunk,
+                    cond_emb,
+                    prompt_token,
+                    ref_x_vector,
+                    prompt_feat,
+                    est_tokens,
+                    float(req.exaggeration),
+                )
+                wav_parts.append(part.astype(np.float32, copy=False))
+                if idx + 1 < len(chunks):
+                    wav_parts.append(gap)
+            wav = np.concatenate(wav_parts) if len(wav_parts) > 1 else wav_parts[0]
             out_dir = os.path.dirname(os.path.abspath(req.output_path))
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
@@ -393,22 +590,26 @@ def _create_ort_session(model_path: str, prefer_gpu: bool = True):
     return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 
-def get_wav2lip():
+def get_wav2lip(force_cpu: bool = False):
     global _wav2lip_sess
-    if _wav2lip_sess is None:
+    if force_cpu or _wav2lip_sess is None:
         w2l_path, _ = _ensure_avatar_models()
-        _wav2lip_sess = _create_ort_session(w2l_path, prefer_gpu=True)
-        # Pre-compile DirectML shaders once for fixed batch_size=32 so every clip runs without recompile stalls
+        sess = _create_ort_session(w2l_path, prefer_gpu=not force_cpu)
         try:
-            _wav2lip_sess.run(
+            sess.run(
                 None,
                 {
                     "mel": np.zeros((32, 1, 80, 16), dtype=np.float32),
                     "vid": np.zeros((32, 6, 96, 96), dtype=np.float32),
                 },
             )
+            _wav2lip_sess = sess
         except Exception:
-            pass
+            if not force_cpu:
+                sess = _create_ort_session(w2l_path, prefer_gpu=False)
+                _wav2lip_sess = sess
+            else:
+                raise
     return _wav2lip_sess
 
 
@@ -954,7 +1155,10 @@ def avatar_mouth(req: MouthRequest):
     if not _avatar_lock.acquire(blocking=False):
         raise HTTPException(status_code=503, detail="Renderer busy")
     try:
-        sheet, count = render_sheet(get_wav2lip(), req.companion, audio)
+        try:
+            sheet, count = render_sheet(get_wav2lip(), req.companion, audio)
+        except RuntimeError:
+            sheet, count = render_sheet(get_wav2lip(force_cpu=True), req.companion, audio)
         return Response(content=sheet, media_type="image/jpeg", headers={"X-Frames": str(count)})
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(status_code=422, detail="Unable to animate this clip") from exc
@@ -1369,13 +1573,18 @@ def vision_detect(req: VisionDetectRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+def _warmup_sequential() -> None:
+    """Warm models one at a time so DirectML sessions never contend on 4GB VRAM."""
+    for fn in (get_wav2lip, get_yolov8, get_whisper, warmup_chatterbox):
+        try:
+            fn()
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    # Pre-warm faster-whisper, YOLOv8s, Wav2Lip-GAN, and MODNet ONNX in background for zero cold-start latency
-    threading.Thread(target=lambda: get_whisper(), daemon=True).start()
-    threading.Thread(target=lambda: get_yolov8(), daemon=True).start()
-    threading.Thread(target=lambda: get_wav2lip(), daemon=True).start()
-    threading.Thread(target=lambda: get_modnet(), daemon=True).start()
+    threading.Thread(target=_warmup_sequential, daemon=True).start()
     port = int(os.environ.get("LOCAL_VOICE_PORT", "8787"))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

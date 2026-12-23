@@ -12,8 +12,13 @@ export default function ShowWork({photo,onPhoto}:{photo:string;onPhoto:(src:stri
     const controller=new AbortController();
     let stream:MediaStream|null=null;
     openVisionCamera(navigator.mediaDevices,controller.signal).then(value=>{
+      if(!value||controller.signal.aborted){value?.getTracks().forEach(t=>t.stop());return;}
       stream=value;
-      if(video.current)video.current.srcObject=stream;
+      if(video.current){
+        video.current.muted=true;
+        video.current.srcObject=stream;
+        void video.current.play().catch(()=>{});
+      }
     }).catch(e=>{if(!controller.signal.aborted){setIssue(cameraIssue(e,{}));setCamera(false);}});
     return ()=>{controller.abort();stream?.getTracks().forEach(t=>t.stop());};
   },[camera]);
@@ -38,7 +43,7 @@ export default function ShowWork({photo,onPhoto}:{photo:string;onPhoto:(src:stri
         catch{setIssue("Choose a valid PNG, JPEG or WebP image.");}
       }}/></label>
     </>}
-    {camera && <><video muted autoPlay playsInline ref={video}/><button onClick={()=>{const v=video.current;if(v)capture(v,v.videoWidth,v.videoHeight);}}>Capture</button><button onClick={()=>setCamera(false)}>Close camera</button></>}
+    {camera && <><video muted autoPlay playsInline ref={video} onLoadedMetadata={e=>{void e.currentTarget.play().catch(()=>{});}}/><button onClick={()=>{const v=video.current;if(v)capture(v,v.videoWidth,v.videoHeight);}}>Capture</button><button onClick={()=>setCamera(false)}>Close camera</button></>}
     {photo && <><img src={photo} alt="Project attachment preview"/><small>One frame will go to campus AI with your next question.</small><button aria-label="Remove attachment" onClick={()=>onPhoto("")}><X size={16}/></button></>}
     {issue && <small role="status">{issue}</small>}
   </div>;

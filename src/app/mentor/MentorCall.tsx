@@ -10,9 +10,11 @@ import CallLooks,{type CallLook} from "./CallLooks";
 import GuideFace from "./GuideFace";
 import c from "./call.module.css";
 
+const Iman=dynamic(()=>import("./Iman"),{ssr:false});
 const CallPortrait=dynamic(()=>import("./CallPortrait"),{ssr:false});
 
 type Props={
+  clip:React.RefObject<HTMLAudioElement|null>;clipText:string;
   custom:CustomAvatar[];look:CallLook;choose:(id:CallLook)=>void;audio:string;playing:(on:boolean)=>void;failed:()=>void;
   speechCues:SpeechCue[];
   pulse:React.RefObject<{at:number;cues:SpeechCue[]}>;
@@ -40,7 +42,7 @@ export default function MentorCall(p:Props){
   useEffect(()=>{latest.current={p,frame};});
   const person=guides[p.role];
   const avatar=[...presets,...p.custom].find(a=>a.id===p.look);
-  const name=avatar?.name??person.name;
+  const name=p.look==="lee"?"Lee":p.look==="iman"?"Iman":avatar?.name??person.name;
   const locked=p.busy||p.reading||processing;
   useEffect(()=>{
     const el=dialog.current!;
@@ -53,14 +55,18 @@ export default function MentorCall(p:Props){
   },[]);
   useEffect(()=>{
     if(!camera)return;
-    const ctl=new AbortController(),el=video.current!;
+    const ctl=new AbortController(),el=video.current;
+    if(!el)return;
     let stream:MediaStream|null=null;
     setIssue("");
     openVisionCamera(navigator.mediaDevices,ctl.signal).then(value=>{
-      if(!value)return;
+      if(!value||ctl.signal.aborted){value?.getTracks().forEach(t=>t.stop());return;}
       stream=value;
+      el.muted=true;
       el.srcObject=value;
-      value.getVideoTracks()[0].onended=()=>{setCamera(false);setIssue("Camera disconnected. Turn it on to retry.");};
+      void el.play().then(()=>{if(!ctl.signal.aborted)setVisible(true);}).catch(()=>{});
+      const track=value.getVideoTracks()[0];
+      if(track)track.onended=()=>{setCamera(false);setIssue("Camera disconnected. Turn it on to retry.");};
     }).catch(err=>{if(!ctl.signal.aborted){setCamera(false);setIssue(cameraIssue(err));}});
     return ()=>{ctl.abort();stream?.getTracks().forEach(t=>t.stop());el.srcObject=null;setVisible(false);};
   },[camera]);
@@ -169,12 +175,15 @@ export default function MentorCall(p:Props){
         <time>{String(Math.floor(seconds/60)).padStart(2,"0")}:{String(seconds%60).padStart(2,"0")}</time></header>
       <div className={c.tiles}>
         <div className={c.tile}>
-          <video ref={video} muted autoPlay playsInline hidden={!visible} onPlaying={()=>setVisible(true)}/>
+          <video ref={video} muted autoPlay playsInline style={visible ? undefined : { opacity: 0, pointerEvents: "none" }}
+            onLoadedMetadata={()=>{const el=video.current;if(el)void el.play().catch(()=>{});setVisible(true);}}
+            onPlaying={()=>setVisible(true)}/>
           {!visible && <div className={c.off}><VideoOff size={30}/>{issue||(camera?"Starting camera…":"Camera off")}</div>}
           <b>You {muted?"· Muted":heard?"· Speaking":""}</b>
         </div>
         <div className={c.tile} style={{background:avatar?"center / cover url("+callPhoto(avatar)+")":person.color}}>
-          {avatar ? <div className={c.portrait}><CallPortrait key={avatar.id} avatar={avatar}
+          {p.look==="iman" || p.look==="lee" ? <Iman key={p.look} variant={p.look} clip={p.clip} clipText={p.clipText} audio={p.audio} speechCues={p.speechCues}
+            pulse={p.pulse} speaking={p.speaking} busy={p.busy||processing} listening={heard}/> : avatar ? <div className={c.portrait}><CallPortrait key={avatar.id} avatar={avatar}
             state={p.speaking?"SPEAKING":p.busy||processing?"PROCESSING":heard?"LISTENING":"IDLE"}
             text={p.caption?.content} speechCues={p.speechCues} pulse={p.pulse} audio={p.audio} playing={p.playing} failed={p.failed}/></div> :
           <GuideFace role={p.role} size={360} talking={p.speaking} word={p.word} thinking={p.busy} listening={heard}/>}

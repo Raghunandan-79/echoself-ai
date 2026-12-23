@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ companion, audio, format }),
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(format === "sheet" ? 4500 : 30000)]),
+      signal: AbortSignal.any([req.signal, AbortSignal.timeout(format === "sheet" ? 20000 : 35000)]),
       cache: "no-store",
     });
     if (format !== "sheet" && result.ok && result.headers.get("Content-Type")?.startsWith("video/mp4")

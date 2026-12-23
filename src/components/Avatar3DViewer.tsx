@@ -3,9 +3,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { acousticMouth, audibleMediaTime, easeTime, speechEnvelope, speechEnvelopeFramesPerSecond, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
+import { acousticMouth, audibleMediaTime, easeTime, kabirMouthMorph, kabirMouthTransition, kabirSpeechFrame, speechEnvelope, speechEnvelopeFramesPerSecond, speechFramesPerSecond, speechPose, timedMouth, validSpeechSheet } from "@/lib/speech-motion";
 import { createPortraitCanvas } from "@/lib/portrait-canvas";
 import { startReplyPlayback } from "@/lib/reply-video";
+import { createConversationMotion } from "@/lib/conversation-motion";
 import type { AvatarLandmarks, SpeechCue } from "@/lib/types";
 
 export type Avatar3DStyle = "photo3d" | "animated";
@@ -325,11 +326,11 @@ export function Avatar3DViewer({
       startCanvasFallback();
     }
 
-    // Bright natural studio illumination preserving exact skin & photo lighting
-    const ambient = new THREE.AmbientLight(0xffffff, 2.35);
-    const keyLight = new THREE.DirectionalLight(0xfffaf2, 0.55);
+    // Balanced 3-point portrait illumination giving clear 3D facial depth
+    const ambient = new THREE.AmbientLight(0xffffff, 2.02);
+    const keyLight = new THREE.DirectionalLight(0xfffaf2, 0.82);
     keyLight.position.set(1.4, 2.0, 3.5);
-    const fillLight = new THREE.DirectionalLight(0xeef6ff, 0.35);
+    const fillLight = new THREE.DirectionalLight(0xeef6ff, 0.42);
     fillLight.position.set(-1.6, 0.5, 2.8);
     scene.add(ambient, keyLight, fillLight);
 
@@ -352,16 +353,19 @@ export function Avatar3DViewer({
 
     const mouthUniforms = {
       uMouthCenter: { value: new THREE.Vector2() },
+      uMouthRadius: { value: new THREE.Vector2(0.095, 0.052) },
       uSheet: { value: null as THREE.Texture | null },
       uGrid: { value: new THREE.Vector2(8, 1) },
       uFrame: { value: 0 },
       uBlend: { value: 0 },
+      uMouthMorph: { value: new THREE.Vector4(0, 0, 1, 1) },
+      uSpeechState: { value: new THREE.Vector3(0, 0, 0) },
     };
     const loader = new THREE.TextureLoader();
     loader.setCrossOrigin("anonymous");
     let fallback: THREE.Texture | undefined;
     if (companion) {
-      loader.load(`/avatars/${companion}-native.png`, (texture) => {
+      loader.load(companion === "kabir" ? "/avatars/kabir-lip-motion.png" : "/avatars/meera-native.png", (texture) => {
         if (disposed) return texture.dispose();
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.minFilter = THREE.LinearFilter;
@@ -425,6 +429,7 @@ export function Avatar3DViewer({
         const my = (mrPt[1] + mlPt[1]) * 0.5;
         const mw = Math.max(0.06, Math.hypot(mlPt[0] - mrPt[0], mlPt[1] - mrPt[1]));
         mouthUniforms.uMouthCenter.value.set(mx, 1.0 - my);
+        mouthUniforms.uMouthRadius.value.set(mw * 0.58, mw * 0.34);
         portraitEyes = companion ? [[rxEye[0] * imgW, rxEye[1] * imgH], [lxEye[0] * imgW, lxEye[1] * imgH]] : [];
 
 
@@ -532,7 +537,7 @@ export function Avatar3DViewer({
 
         const material = new THREE.MeshStandardMaterial({
           map: texture,
-          roughness: 0.78,
+          roughness: 0.72,
           metalness: 0.01,
           side: THREE.FrontSide,
         });
@@ -541,9 +546,34 @@ export function Avatar3DViewer({
           shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>
 uniform sampler2D uSheet;
 uniform vec2 uMouthCenter;
+uniform vec2 uMouthRadius;
 uniform vec2 uGrid;
 uniform float uFrame;
 uniform float uBlend;
+uniform vec4 uMouthMorph;
+uniform vec3 uSpeechState;
+vec2 warpMouth(vec2 px) {
+  float sourceGap = uMouthMorph.x;
+  float gap = uMouthMorph.y;
+  float sourceWidth = uMouthMorph.z;
+  float width = uMouthMorph.w;
+  float x = px.x;
+  float edge = 1.0 - smoothstep(88.0, 123.0, abs(x));
+  float u = clamp(x / (103.0 * width), -1.0, 1.0);
+  float seam = -11.0 * (1.0 - pow(abs(u), 1.7)) - .65 * u;
+  float y = px.y - seam;
+  float side = y >= 0.0 ? .27 : -.73;
+  float contour = pow(max(0.0, 1.0 - u*u), .78);
+  float inner = gap * side * contour;
+  float srcInner = sourceGap * side * contour;
+  float beyond = max(0.0, abs(y) - abs(inner));
+  // Resample the cavity within its moving lip edges. Carry surrounding
+  // lip texture with those edges, with the displacement tapering into skin.
+  if (abs(y) < abs(inner) && abs(inner) > .01) y *= srcInner / inner;
+  else y += (srcInner - inner) * exp(-beyond*beyond / 420.0);
+  x *= mix(1.0, sourceWidth / width, edge * exp(-abs(y*y) / 510.0));
+  return vec2(x, y + seam);
+}
 vec3 speechTile(float index, vec2 uv) {
   vec2 tile = vec2(mod(index, uGrid.x), uGrid.y - 1.0 - floor(index / uGrid.x));
   vec2 p = (tile + clamp(uv, vec2(.012), vec2(.988))) / uGrid;
@@ -556,21 +586,47 @@ vec3 speechTile(float index, vec2 uv) {
   // Compensate for bilinear filtering without bright outlines on teeth.
   float detail = dot(center - around, vec3(.2126, .7152, .0722));
   return clamp(center + clamp(detail * .65, -.035, .035), 0.0, 1.0);
+}
+vec4 articulateCustomMouth(vec2 baseUv, float open, float spread, float teeth) {
+  vec2 d = (baseUv - uMouthCenter) / uMouthRadius;
+  float r = length(d);
+  if (r >= 1.15 || open <= .015) return texture2D(map, baseUv);
+  float widthScale = 1.0 + spread * .12;
+  vec2 q = vec2(d.x / widthScale, d.y);
+  float arch = max(0.0, 1.0 - pow(min(1.0, abs(q.x) * 1.05), 1.8));
+  float gap = open * .58 * arch;
+  float falloff = exp(-dot(q, q) * 2.8);
+  vec2 sampleUv = baseUv;
+  if (abs(q.y) >= gap) {
+    float shift = (gap * .72) * sign(q.y) * falloff;
+    sampleUv.y = baseUv.y - shift * uMouthRadius.y;
+  } else {
+    sampleUv.y = mix(baseUv.y, uMouthCenter.y, .55 * smoothstep(0.0, max(.01, gap), gap - abs(q.y)));
+  }
+  vec4 lipCol = texture2D(map, sampleUv);
+  float cavity = (1.0 - smoothstep(gap * .55, max(gap * 1.08, .02), abs(q.y))) * smoothstep(1.0, .62, abs(q.x));
+  vec3 innerTone = mix(lipCol.rgb * .22 + vec3(.055, .022, .020), vec3(.045, .016, .018), .65);
+  float teethBand = smoothstep(0.0, gap * .48, q.y) * (1.0 - smoothstep(gap * .45, gap * .95, q.y)) * (1.0 - smoothstep(.35, .82, abs(q.x)));
+  vec3 teethColor = mix(innerTone, vec3(.84, .81, .76), clamp(teeth * teethBand * .88 * smoothstep(.10, .42, open), 0.0, .82));
+  lipCol.rgb = mix(lipCol.rgb, teethColor, cavity * smoothstep(.02, .22, open));
+  return lipCol;
 }`);
           shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `
 #ifdef USE_MAP
-  vec4 portrait = texture2D(map, vMapUv);
+  vec4 portrait = uBlend <= .001 && uSpeechState.x > .015
+    ? articulateCustomMouth(vMapUv, uSpeechState.x, uSpeechState.y, uSpeechState.z)
+    : texture2D(map, vMapUv);
   vec2 px = (vMapUv - uMouthCenter) * 1254.0;
   float radius = length(vec2(px.x / 124.0, px.y / (px.y > 0.0 ? 48.0 : 72.0)));
   if (uBlend > .001 && radius < 1.0) {
-    vec2 uv = (px + vec2(128.0, 76.0)) / vec2(256.0, 128.0);
+    vec2 uv = (warpMouth(px) + vec2(128.0, 76.0)) / vec2(256.0, 128.0);
     vec3 lips = speechTile(uFrame, uv);
     portrait.rgb = mix(portrait.rgb, lips, uBlend * (1.0 - smoothstep(.72, 1.0, radius)));
   }
   diffuseColor *= portrait;
 #endif`);
         };
-        material.customProgramCacheKey = () => "echoself_speech_tiles_v4";
+        material.customProgramCacheKey = () => "echoself_speech_tiles_v6";
         photoMesh = new THREE.Mesh(geom, material);
         rootGroup.add(photoMesh);
         if (paintPortrait || (renderer && !fallbackAttempted)) setStaticPhoto(false);
@@ -584,8 +640,7 @@ vec3 speechTile(float index, vec2 uv) {
     const recordedPoses: { time: number; pose: ReturnType<typeof acousticMouth> }[] = [];
     let recordedSource = "";
     let previousTime = 0;
-    let previousState = stateRef.current;
-    let listenAt = -10;
+    const conversationMotion = createConversationMotion();
     let accentAt = -10;
     let previousExpression = exprRef.current;
     let expressionAt = 0;
@@ -626,10 +681,6 @@ vec3 speechTile(float index, vec2 uv) {
         expressionAt = t;
         previousExpression = curExpr;
       }
-      if (curState !== previousState) {
-        if (curState === "LISTENING") listenAt = t;
-        previousState = curState;
-      }
       const audio = audioRef.current;
       const live = liveAnalyserRef.current;
       const playing = audio && !audio.paused && !audio.ended && !audio.seeking && audio.readyState >= 2;
@@ -642,10 +693,14 @@ vec3 speechTile(float index, vec2 uv) {
       }
       const analyser = live || (playing ? analyserRef.current : null);
       const cues = cuesRef.current;
+      let poseCues: SpeechCue[] | undefined;
+      let poseTime = 0;
       let open = 0, spread = 0, teeth = 0;
       if (!live && playing && cues?.length) {
         // The playback clock follows buffering, playback speed and seeks.
-        [open, spread, teeth] = timedMouth(cues, audibleTime * 1000);
+        poseCues = cues;
+        poseTime = audibleTime * 1000;
+        [open, spread, teeth] = timedMouth(cues, poseTime);
       } else if (analyser) {
         analyser.getFloatTimeDomainData(samples);
         analyser.getByteFrequencyData(freqBuf);
@@ -667,7 +722,9 @@ vec3 speechTile(float index, vec2 uv) {
       } else if (pulseRef.current && curState === "SPEAKING") {
         // Device speech exposes word boundaries but no PCM samples.
         const word = pulseRef.current.current;
-        [open, spread, teeth] = timedMouth(word.cues, performance.now() - word.at);
+        poseCues = word.cues;
+        poseTime = performance.now() - word.at;
+        [open, spread, teeth] = timedMouth(word.cues, poseTime);
       }
       smoothMouth += (open - smoothMouth) * easeTime(dt, open === 0 ? .012 : .027);
       smoothSpread += (spread - smoothSpread) * easeTime(dt, .039);
@@ -677,24 +734,37 @@ vec3 speechTile(float index, vec2 uv) {
         accentAt = t;
       }
       const accent = Math.exp(-Math.pow((t - accentAt - .10) / .12, 2));
+      const gesture = conversationMotion(t, curState === "LISTENING" ? "listening"
+        : curState === "PROCESSING" ? "thinking"
+        : playing || live || curState === "SPEAKING" ? "speaking" : "idle", t - accentAt < .07);
       const reaction = Math.exp(-Math.max(0, t - expressionAt - .28) / .52);
       const candidate = neural.current;
       const frame = Math.floor(audibleTime * speechFramesPerSecond);
       const clip = playing && !live && candidate && frame >= 0 && frame < candidate.count ? candidate : null;
       const strength = mouthUniforms.uBlend;
+      let morph: ReturnType<typeof kabirMouthMorph> | undefined;
+      mouthUniforms.uMouthMorph.value.set(0, 0, 1, 1);
       if (clip) {
         mouthUniforms.uSheet.value = clip.texture;
         mouthUniforms.uGrid.value.set(16, Math.ceil(clip.count / 16));
         mouthUniforms.uFrame.value = frame;
         strength.value = 1;
       } else if (fallback && companion) {
-        const pose = speechPose(companion, smoothMouth, smoothSpread, smoothTeeth);
+        const pose = companion === "kabir"
+          ? kabirSpeechFrame(poseCues, poseTime, smoothMouth, smoothSpread, smoothTeeth)
+          : speechPose(companion, smoothMouth, smoothSpread, smoothTeeth);
+        if (companion === "kabir") {
+          const transition = kabirMouthTransition(poseCues, poseTime, pose);
+          morph = kabirMouthMorph(transition.from, transition.to, transition.weight);
+          mouthUniforms.uMouthMorph.value.set(morph.sourceGap, morph.gap, morph.sourceWidth, morph.width);
+        }
         mouthUniforms.uSheet.value = fallback;
-        mouthUniforms.uGrid.value.set(8, 4);
-        mouthUniforms.uFrame.value = pose;
-        strength.value = pose === 0 ? 0 : 1;
+        mouthUniforms.uGrid.value.set(8, companion === "kabir" ? 12 : 4);
+        mouthUniforms.uFrame.value = morph?.frame ?? pose;
+        strength.value = mouthUniforms.uFrame.value === 0 && (!morph || morph.width > .999) ? 0 : 1;
       } else strength.value = 0;
       const effOralOpen = smoothMouth * (1 + smoothJawBias * reaction * .3);
+      mouthUniforms.uSpeechState.value.set(effOralOpen, smoothSpread, smoothTeeth);
 
       // Natural organic blinking with occasional double-blinks
       if (t >= nextBlinkAt && blinkEndAt < t) {
@@ -728,8 +798,8 @@ vec3 speechTile(float index, vec2 uv) {
 
       const browBeat = accent * profile.browBeatGain * .34 + Math.sin(t * 1.15) * .035;
       const browStrength = .44 + .56 * reaction;
-      const targetBrowR = profile.browR * browStrength + browBeat;
-      const targetBrowL = profile.browL * browStrength + browBeat;
+      const targetBrowR = profile.browR * browStrength + browBeat + gesture.brow;
+      const targetBrowL = profile.browL * browStrength + browBeat + gesture.brow * .78;
 
       const faceFollow = easeTime(dt, .16);
       const browFollow = easeTime(dt, .11);
@@ -760,7 +830,7 @@ vec3 speechTile(float index, vec2 uv) {
         const pos = photoMesh.geometry.attributes.position as THREE.BufferAttribute;
         const arr = pos.array as Float32Array;
         const effJaw = effOralOpen;
-        const jawDrop = effJaw * faceHeightWorld * .028;
+        const jawDrop = effJaw * faceHeightWorld * (companion === "kabir" ? .038 : companion === "meera" ? .028 : .036);
         // Avoid snapping the mouth corners back between individual speech poses.
         smileAtCorners += ((curState==="SPEAKING" ? 0 : smoothSmile) - smileAtCorners)*easeTime(dt,.11);
         const cornerLift = smileAtCorners * faceHeightWorld * .012;
@@ -804,12 +874,10 @@ vec3 speechTile(float index, vec2 uv) {
         pos.needsUpdate = true;
       }
 
-      // A single acknowledgement on entering listening, then small speech-driven beats.
-      const nod = curState === "LISTENING" ? Math.exp(-Math.pow((t - listenAt - .38) / .17, 2)) : 0;
-      const yaw = smoothExprYaw + Math.sin(t * .68) * .012 + Math.sin(t * 1.12) * phraseEnergy * .028;
-      const pitch = smoothExprPitch + nod * .032 + accent * .023 + Math.cos(t * .55) * .007;
-      const roll = smoothExprRoll * .72 + Math.sin(t * .48) * .007;
-      const follow = easeTime(dt, .105);
+      const yaw = smoothExprYaw + gesture.yaw;
+      const pitch = smoothExprPitch + gesture.pitch;
+      const roll = smoothExprRoll * .72 + gesture.roll;
+      const follow = easeTime(dt, .055);
       rootGroup.rotation.y += (orbitRef.current.targetYaw + yaw - rootGroup.rotation.y) * follow;
       rootGroup.rotation.x += (orbitRef.current.targetPitch + pitch - rootGroup.rotation.x) * follow;
       rootGroup.rotation.z += (roll - rootGroup.rotation.z) * follow;
@@ -821,6 +889,7 @@ vec3 speechTile(float index, vec2 uv) {
           columns: mouthUniforms.uGrid.value.x,
           frame: mouthUniforms.uFrame.value,
           strength: strength.value,
+          morph,
           mouthCenter: [
             mouthUniforms.uMouthCenter.value.x * photoImage.naturalWidth,
             (1 - mouthUniforms.uMouthCenter.value.y) * photoImage.naturalHeight,
@@ -926,77 +995,109 @@ vec3 speechTile(float index, vec2 uv) {
     const { signal } = controller;
     const video = replyVideoRef.current;
     const filename = replyUrl.split("/").pop();
-    const query = companion && filename?.startsWith("av_audio_") ? new URLSearchParams({ companion, audio: filename }) : null;
-    const prepareSheet = async () => {
-      if (!query) return;
-      if (signal.aborted) return;
-      const response = await fetch("/api/avatar/mouth?" + query, { signal });
-      const count = Number(response.headers.get("X-Frames"));
-      if (!response.ok || !count || signal.aborted) return;
-      const objectUrl = URL.createObjectURL(await response.blob());
-      try {
-        const texture = await new THREE.TextureLoader().loadAsync(objectUrl);
-        const sheet = texture.image as HTMLImageElement;
-        if (signal.aborted || !validSpeechSheet(sheet.naturalWidth, sheet.naturalHeight, count)) {
-          texture.dispose();
-          return;
+    const query = (companion === "kabir" || companion === "meera") && filename?.startsWith("av_audio_")
+      ? new URLSearchParams({ companion, audio: filename })
+      : null;
+    let sheetPromise: Promise<void> | null = null;
+    let envelopePromise: Promise<void> | null = null;
+    const prepareSheet = () => {
+      if (sheetPromise) return sheetPromise;
+      sheetPromise = (async () => {
+        if (!query || signal.aborted) return;
+        const response = await fetch("/api/avatar/mouth?" + query, { signal });
+        const count = Number(response.headers.get("X-Frames"));
+        if (!response.ok || !count || signal.aborted) return;
+        const objectUrl = URL.createObjectURL(await response.blob());
+        try {
+          const texture = await new THREE.TextureLoader().loadAsync(objectUrl);
+          const sheet = texture.image as HTMLImageElement;
+          if (signal.aborted || !validSpeechSheet(sheet.naturalWidth, sheet.naturalHeight, count)) {
+            texture.dispose();
+            return;
+          }
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.minFilter = THREE.LinearFilter;
+          texture.generateMipmaps = false;
+          neural.current = { texture, count };
+        } finally {
+          URL.revokeObjectURL(objectUrl);
         }
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texture.minFilter = THREE.LinearFilter;
-        texture.generateMipmaps = false;
-        neural.current = { texture, count };
-      } finally {
-        URL.revokeObjectURL(objectUrl);
+      })();
+      return sheetPromise;
+    };
+    const prepareEnvelope = () => {
+      if (envelopePromise) return envelopePromise;
+      envelopePromise = (async () => {
+        if ((cuesRef.current?.length && query) || analyserRef.current
+            || !replyUrl.startsWith("/api/uploads/av_audio_")
+            || typeof OfflineAudioContext === "undefined" || signal.aborted) return;
+        const response = await fetch(replyUrl, { signal });
+        if (!response.ok || signal.aborted) return;
+        const decoder = new OfflineAudioContext(1, 1, 16000);
+        const decoded = await decoder.decodeAudioData(await response.arrayBuffer());
+        if (!signal.aborted) audioEnvelope.current = speechEnvelope(decoded.getChannelData(0), decoded.sampleRate);
+      })();
+      return envelopePromise;
+    };
+    let playback: ReturnType<typeof startReplyPlayback> | null = null;
+    const startAudioPlayback = () => {
+      if (signal.aborted || playback) return;
+      playback = startReplyPlayback({
+        audio,
+        audioUrl: replyUrl,
+        video: query && renderedSpeech && video?.canPlayType("video/mp4")
+          ? { element: video, url: "/api/avatar/mouth?" + query + "&format=av" }
+          : null,
+        onAudioFallback: () => {
+          setVideoPlaying(false);
+          prepareAnalyser();
+          void prepareSheet().catch(() => undefined);
+          void prepareEnvelope().catch(() => undefined);
+        },
+        onPlaying: isVideo => {
+          setVideoPlaying(isVideo);
+          setAudioPlaying(true);
+          setBlocked(!isVideo && audioCtxRef.current?.state === "suspended");
+          playbackCallbacks.current.onSpeakingChange?.(true);
+        },
+        onEnded: () => {
+          setVideoPlaying(false);
+          setAudioPlaying(false);
+          setBlocked(false);
+          playbackCallbacks.current.onSpeakingChange?.(false);
+        },
+        onError: () => {
+          setVideoPlaying(false);
+          setAudioPlaying(false);
+          setBlocked(false);
+          const callbacks = playbackCallbacks.current;
+          if (callbacks.onPlaybackError) callbacks.onPlaybackError();
+          else callbacks.onSpeakingChange?.(false);
+        },
+        onBlocked: () => setBlocked(true),
+      });
+      playReplyRef.current = playback.play;
+    };
+    if (renderedSpeech && query) {
+      startAudioPlayback();
+    } else {
+      // Pre-fetch neural Wav2Lip sheet & audio envelope briefly so syllable 1 starts in tight sync.
+      const preloads: Promise<unknown>[] = [prepareEnvelope().catch(() => undefined)];
+      if (query) preloads.push(prepareSheet().catch(() => undefined));
+      const waitMs = query ? 1850 : !cuesRef.current?.length ? 350 : 0;
+      if (waitMs > 0) {
+        void Promise.race([
+          Promise.all(preloads),
+          new Promise<void>(resolve => setTimeout(resolve, waitMs)),
+        ]).then(startAudioPlayback);
+      } else {
+        startAudioPlayback();
       }
-    };
-    const prepareEnvelope = async () => {
-      if (cuesRef.current?.length || analyserRef.current || !replyUrl.startsWith("/api/uploads/av_audio_")
-          || typeof OfflineAudioContext === "undefined") return;
-      const response = await fetch(replyUrl, { signal });
-      if (!response.ok || signal.aborted) return;
-      const decoder = new OfflineAudioContext(1, 1, 16000);
-      const decoded = await decoder.decodeAudioData(await response.arrayBuffer());
-      if (!signal.aborted) audioEnvelope.current = speechEnvelope(decoded.getChannelData(0), decoded.sampleRate);
-    };
-    const playback = startReplyPlayback({
-      audio,
-      audioUrl: replyUrl,
-      video: query && renderedSpeech && video?.canPlayType("video/mp4")
-        ? { element: video, url: "/api/avatar/mouth?" + query + "&format=av" }
-        : null,
-      onAudioFallback: () => {
-        setVideoPlaying(false);
-        prepareAnalyser();
-        void prepareSheet().catch(() => undefined);
-        void prepareEnvelope().catch(() => undefined);
-      },
-      onPlaying: isVideo => {
-        setVideoPlaying(isVideo);
-        setAudioPlaying(true);
-        setBlocked(!isVideo && audioCtxRef.current?.state === "suspended");
-        playbackCallbacks.current.onSpeakingChange?.(true);
-      },
-      onEnded: () => {
-        setVideoPlaying(false);
-        setAudioPlaying(false);
-        setBlocked(false);
-        playbackCallbacks.current.onSpeakingChange?.(false);
-      },
-      onError: () => {
-        setVideoPlaying(false);
-        setAudioPlaying(false);
-        setBlocked(false);
-        const callbacks = playbackCallbacks.current;
-        if (callbacks.onPlaybackError) callbacks.onPlaybackError();
-        else callbacks.onSpeakingChange?.(false);
-      },
-      onBlocked: () => setBlocked(true),
-    });
-    playReplyRef.current = playback.play;
+    }
     return () => {
       controller.abort();
       playReplyRef.current = null;
-      playback.stop();
+      playback?.stop();
       neural.current?.texture.dispose();
       neural.current = null;
       audioEnvelope.current = null;

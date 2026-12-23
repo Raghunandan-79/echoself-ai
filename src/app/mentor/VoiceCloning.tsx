@@ -91,7 +91,7 @@ export default function VoiceCloning({tools,value,choose}:{
         <button type="button" onClick={()=>void prepare(false)}>Create local clone</button>
       </fieldset>}
     </> : <small>To clone a new voice, <a href="/workspace" target="_blank" rel="noopener">sign in as an administrator</a> and open Faculty voice. Reopen the call picker to refresh.</small>}
-    {value && <small>Cloned replies may take several minutes on CPU. Synthetic clips are saved on this server.</small>}
+    {value && <small>Cloned replies synthesize locally per sentence in a few seconds. Synthetic clips are saved on this server.</small>}
     {status && <div role="status">{status}</div>}
   </section>;
 }

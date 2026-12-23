@@ -74,13 +74,13 @@ export async function POST(request: Request) {
   if (Date.now() < retryAfter && request.headers.get("X-Guide-Retry") !== "1") return offline();
   const result = await callDgxChat({
     model: image ? process.env.DGX_VISION_MODEL || "qwen3-vl:8b-instruct" :
-      process.env.DGX_FAST_MODEL || process.env.DGX_DEFAULT_MODEL || "llama3.1:8b",
+      process.env.DGX_DEFAULT_MODEL || "llama3.1:8b",
     messages: [
       { role: "system", content:call?system+" Live voice call. Give one concrete answer in under 30 words.":system },
       ...turns.map(({ role, content }) => ({ role, content })),
       { role: "user", content: typeof image==="string" ? [{type:"text",text:question},{type:"image_url",image_url:{url:image}}] : prompt }
     ],
-    temperature: 0.3, maxTokens: call?110:300, timeoutMs: call?2600:answers ? 3000 : 8000
+    temperature: 0.3, maxTokens: call?110:300, timeoutMs: call?6500:answers ? 8000 : 12000
   });
   if (!result.ok || !result.content || result.content.length > 2400 || /<think>|https?:\/\//i.test(result.content)) {
     if (!result.ok && !/^HTTP 4\d\d\b/.test(result.error || "")) retryAfter = Date.now() + 15000;

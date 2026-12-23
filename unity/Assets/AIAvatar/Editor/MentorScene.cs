@@ -11,6 +11,39 @@ namespace EchoSelf.UnityAvatar
     {
         const string Root = "Assets/AIAvatar/";
         const string TestScene = Root + "Scenes/MentorTest.unity";
+        const string Iman = Root + "Models/Iman.fbx";
+
+        [MenuItem("Tools/EchoSelf/Test Iman")]
+        public static void TestIman()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            EnsureFolder();
+            Create(Iman, AssetDatabase.GenerateUniqueAssetPath(Root + "Scenes/ImanTest.unity"));
+        }
+
+        static GameObject PrepareIman(GameObject model)
+        {
+            var root = new GameObject("Iman mentor");
+            model.transform.SetParent(root.transform, false);
+            var nodes = model.GetComponentsInChildren<Transform>();
+            var head = Array.Find(nodes, t => t.name == "Head");
+            var pupil = Array.Find(nodes, t => t.name.StartsWith("Pupil"));
+            if (!head || !pupil) throw new InvalidOperationException("Iman needs the Head and Pupil transforms.");
+            if (pupil.position.z < head.position.z) root.transform.Rotate(0, 180, 0);
+            var parts = model.GetComponentsInChildren<Renderer>();
+            var bounds = parts[0].bounds;
+            foreach (var part in parts) bounds.Encapsulate(part.bounds);
+            float scale = 1.08f / bounds.size.y;
+            root.transform.localScale = Vector3.one * scale;
+            root.transform.position = new Vector3(.24f, 1.46f, 0) - bounds.center * scale;
+            root.AddComponent<AudioSource>().playOnAwake = false;
+            var mentor = root.AddComponent<AIAvatarController>();
+            mentor.placeholderHead = head;
+            mentor.driveStates = false;
+            root.AddComponent<AvatarNetworkController>();
+            root.AddComponent<AvatarHarness>();
+            return root;
+        }
 
         [MenuItem("Tools/EchoSelf/Open mentor test")]
         public static void Open()
@@ -55,16 +88,17 @@ namespace EchoSelf.UnityAvatar
             AvatarBuilder.EnsureMaterialsAndController();
 
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(asset);
-            if (!prefab || (!prefab.GetComponent<AvatarPlaceholder>() && !prefab.GetComponent<AvatarNetworkController>()))
+            if (!prefab || (asset != Iman && !prefab.GetComponent<AvatarPlaceholder>() && !prefab.GetComponent<AvatarNetworkController>()))
                 throw new InvalidOperationException("Missing mentor prefab or script at " + asset);
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var character = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+            if (asset == Iman) character = PrepareIman(character);
             var harness = character.GetComponent<AvatarHarness>();
             if (harness)
             {
                 harness.enabled = true;
-                PrefabUtility.RecordPrefabInstancePropertyModifications(harness);
+                if (asset != Iman) PrefabUtility.RecordPrefabInstancePropertyModifications(harness);
             }
 
             var cam = new GameObject("Mentor camera", typeof(Camera), typeof(AudioListener)).GetComponent<Camera>();

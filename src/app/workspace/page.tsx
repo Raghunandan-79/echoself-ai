@@ -54,7 +54,7 @@ export default function Dashboard(){
     };
   }
   return <main className={s.page}>
-    <header><Link href="/">Dashboard</Link><Link href="/mentor">← Student guidance</Link>
+    <header><Link href="/">Pitch studio</Link>
       {user && <button onClick={()=>run("logout")}>Sign out · {user.name}</button>}</header>
     {error && <p role="alert">{error}</p>}
     {!data && !error ? <p>Opening workspace…</p> : !user ?
@@ -119,3 +119,4 @@ export default function Dashboard(){
       </>}
   </main>;
 }
+

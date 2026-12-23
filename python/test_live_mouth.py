@@ -7,6 +7,19 @@ import live_mouth as mouth
 
 
 class MouthFrames(unittest.TestCase):
+    def test_video_emits_one_full_portrait_per_audio_frame(self):
+        rms = np.array([0, .08, .06, 0])
+        tile = np.zeros((128, 256, 3), dtype=np.uint8)
+        with (
+            patch.object(mouth, "audio_windows", return_value=(None, rms)),
+            patch.object(mouth, "restore_tiles", return_value=iter([tile] * len(rms))),
+        ):
+            frames = list(mouth._video_frames(None, "kabir", None))
+        self.assertEqual(len(frames), len(rms))
+        self.assertEqual(frames[1].shape, (mouth.VIDEO_SIZE, mouth.VIDEO_SIZE, 3))
+        self.assertEqual(frames[1].dtype, np.uint8)
+        self.assertFalse(np.array_equal(frames[0], frames[1]))
+
     def test_silence_returns_to_portrait(self):
         rms = np.array([0, 0, .1, 0, 0])
         frames = np.zeros((len(rms), 96, 96, 3), np.uint8)

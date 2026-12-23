@@ -7,7 +7,7 @@ import uuid
 base = Path(__file__).resolve().parent
 root = base / "Assets/AIAvatar"
 dest = base / "EchoSelfAvatar.unitypackage"
-allowed_suffixes = {".cs", ".prefab", ".md", ".shader", ".mat", ".json", ".controller", ".unity"}
+allowed_suffixes = {".cs", ".prefab", ".md", ".shader", ".mat", ".json", ".controller", ".unity", ".fbx"}
 assets = [root] + sorted(p for p in root.rglob("*") if p.is_dir() or p.suffix in allowed_suffixes)
 ids = set()
 
@@ -28,6 +28,7 @@ with tarfile.open(dest, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
                 guid = "b27cefb2ecb04240a3a658f7224971df"
             importer = {
                 ".cs": "MonoImporter",
+                ".fbx": "ModelImporter",
                 ".prefab": "PrefabImporter",
                 ".md": "TextScriptImporter",
                 ".json": "TextScriptImporter",

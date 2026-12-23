@@ -1,0 +1,24 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model StudioInterview {
+  owner String
+  id String
+  updated BigInt
+  snapshot Json
+  changes StudioChange[]
+  @@id([owner,id])
+}
+model StudioChange {
+  owner String
+  id String
+  ordinal Int
+  time BigInt
+  label String
+  interview StudioInterview @relation(fields:[owner,id],references:[owner,id],onDelete:Cascade)
+  @@id([owner,id,ordinal])
+}

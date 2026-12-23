@@ -7,16 +7,24 @@
     "build": "node node_modules/next/dist/bin/next build",
     "build:windows": "node scripts/build-windows.cjs",
     "start": "node node_modules/next/dist/bin/next start -p 3000",
-    "typecheck": "bun --bun x tsc --noEmit"
+    "typecheck": "bun --bun x tsc --noEmit",
+    "db:init": "node --env-file=.env.local node_modules/prisma/build/index.js db execute --file prisma/init.sql --schema prisma/schema.prisma"
   },
   "dependencies": {
+    "@langchain/core": "^1.5.6",
+    "@langchain/langgraph": "^1.8.1",
     "@types/three": "^0.187.0",
+    "fflate": "^0.8.4",
     "lucide-react": "^1.89.0",
     "next": "^16.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "thinking-orbs": "^0.3.2",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7",
+    "@prisma/client": "6.19.3",
+    "prisma": "6.19.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

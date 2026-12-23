@@ -1,0 +1,11 @@
+Infinite, 3D Head Scan
+Scan by Lee Perry-Smith and Infinite-Realities.
+Source conversion by Morgan McGuire and Guedis Cardenas.
+FBX and source texture from Keijiro Takahashi's InfiniteScan distribution.
+https://github.com/keijiro/InfiniteScan/tree/master/Assets/InfiniteScan
+Licensed under Creative Commons Attribution 3.0 Unported.
+https://creativecommons.org/licenses/by/3.0/
+
+Adapted for EchoSelf with a resized texture, new materials, facial blendshapes,
+eyes, teeth and tongue geometry, studio lighting, and a browser-ready GLB.
+Lee is an AI mentor appearance. Dialogue is generated and spoken by a synthetic voice.
