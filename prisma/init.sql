@@ -2,7 +2,7 @@
 CREATE SCHEMA IF NOT EXISTS "public";
 
 -- CreateTable
-CREATE TABLE "StudioInterview" (
+CREATE TABLE IF NOT EXISTS "StudioInterview" (
     "owner" TEXT NOT NULL,
     "id" TEXT NOT NULL,
     "updated" BIGINT NOT NULL,
@@ -12,16 +12,14 @@ CREATE TABLE "StudioInterview" (
 );
 
 -- CreateTable
-CREATE TABLE "StudioChange" (
+CREATE TABLE IF NOT EXISTS "StudioChange" (
     "owner" TEXT NOT NULL,
     "id" TEXT NOT NULL,
     "ordinal" INTEGER NOT NULL,
     "time" BIGINT NOT NULL,
     "label" TEXT NOT NULL,
 
-    CONSTRAINT "StudioChange_pkey" PRIMARY KEY ("owner","id","ordinal")
+    CONSTRAINT "StudioChange_pkey" PRIMARY KEY ("owner","id","ordinal"),
+    FOREIGN KEY ("owner","id") REFERENCES "StudioInterview"("owner","id") ON DELETE CASCADE ON UPDATE CASCADE
 );
-
--- AddForeignKey
-ALTER TABLE "StudioChange" ADD CONSTRAINT "StudioChange_owner_id_fkey" FOREIGN KEY ("owner", "id") REFERENCES "StudioInterview"("owner", "id") ON DELETE CASCADE ON UPDATE CASCADE;
 

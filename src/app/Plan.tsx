@@ -34,16 +34,7 @@ export function Plan({
             ref={(e) => {
               if (e) e.indeterminate = count > 0 && count < total;
             }}
-            onChange={(e) => {
-              const done = e.target.checked;
-              change(
-                items.map((p, j) =>
-                  i === -1 || i === j
-                    ? { ...p, done, work: done, proof: done }
-                    : p,
-                ),
-              );
-            }}
+            disabled
           />
           <span>{title}</span>
         </label>
@@ -54,8 +45,11 @@ export function Plan({
     );
   }
   const flags = items.map((p) => [p.work ?? p.done, p.proof ?? p.done]);
+  const firstGap=flags.flat().findIndex(v=>!v);
+  const cursor=firstGap<0?items.length*2:firstGap;
   return (
     <div className={s.tree}>
+    <p className={s.guide}>{cursor===items.length*2?"All steps complete": "Step "+(cursor+1)+" of "+items.length*2+" · "+(cursor%2?"Confirm the evidence":"Complete the action")}</p>
       {branch(
         -1,
         "All improvements",
@@ -64,7 +58,7 @@ export function Plan({
       )}
       {!closed.includes(-1) &&
         items.map((item, i) => (
-          <div className={s.node} key={i}>
+          <div className={s.node} key={i} data-locked={2*i>cursor}>
             {branch(
               i,
               review.actions[i].task,
@@ -79,6 +73,7 @@ export function Plan({
                       <input
                         type="checkbox"
                         checked={flags[i][k]}
+                        disabled={2*i+k>cursor || 2*i+k<cursor-1}
                         onChange={(e) => {
                           const [work, proof] = flags[i].map((b, n) =>
                             k === n ? e.target.checked : b,

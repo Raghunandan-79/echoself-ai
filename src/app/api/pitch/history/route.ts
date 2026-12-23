@@ -47,6 +47,9 @@ const row = z
   })
   .refine((v) => !v.review || v.progress.length === 5);
 async function handle(req: Request) {
+  return run(req,false);
+}
+async function run(req:Request,initialized:boolean) {
   const key = req.headers.get("x-studio-key");
   if (!key || !z.string().uuid().safeParse(key).success)
     return new Response(null, { status: 401 });
@@ -101,8 +104,36 @@ async function handle(req: Request) {
     }
     return Response.json({ ok: true });
   } catch (e) {
+    const code=e instanceof z.ZodError?"invalid":(e as {code?:string})?.code==="P2021"?"setup":"database_unavailable";
+    if(code==="setup"&&!initialized&&req.method==="GET"){
+      try {
+        await db.$transaction([
+          db.$executeRaw`-- CreateTable
+CREATE TABLE IF NOT EXISTS "StudioInterview" (
+    "owner" TEXT NOT NULL,
+    "id" TEXT NOT NULL,
+    "updated" BIGINT NOT NULL,
+    "snapshot" JSONB NOT NULL,
+
+    CONSTRAINT "StudioInterview_pkey" PRIMARY KEY ("owner","id")
+)`,
+          db.$executeRaw`-- CreateTable
+CREATE TABLE IF NOT EXISTS "StudioChange" (
+    "owner" TEXT NOT NULL,
+    "id" TEXT NOT NULL,
+    "ordinal" INTEGER NOT NULL,
+    "time" BIGINT NOT NULL,
+    "label" TEXT NOT NULL,
+
+    CONSTRAINT "StudioChange_pkey" PRIMARY KEY ("owner","id","ordinal"),
+    FOREIGN KEY ("owner","id") REFERENCES "StudioInterview"("owner","id") ON DELETE CASCADE ON UPDATE CASCADE
+)`,
+        ]);
+        return run(req,true);
+      } catch { /* Return setup error when schema creation isn't permitted. */ }
+    }
     return Response.json(
-      { ok: false },
+      { ok: false,error:code },
       { status: e instanceof z.ZodError ? 400 : 503 },
     );
   }

@@ -847,3 +847,9 @@
     justify-content: center;
   }
 }
+.tree .guide{font-size:14px;color:#ffb79b;padding:0 0 16px}
+.node[data-locked=true]{opacity:.57}
+.tree label:has(input:disabled){cursor:default}
+.leaves label:has(input:disabled:not(:checked)){cursor:not-allowed;color:#aaaab1}
+.leaves label:has(input:enabled:not(:checked)){color:#a6f0d6;font-weight:600}
+.dialog button.retrySync{float:none;padding:8px 0;color:var(--accent)}

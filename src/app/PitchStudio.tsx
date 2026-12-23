@@ -160,12 +160,17 @@ export default function PitchStudio() {
       })
       .catch(() => setSync("Could not save history on this device"));
   }
-  async function syncHistory() {
+  const retryAfter=useRef(0);
+  async function syncHistory(force=false) {
+    if(!force&&Date.now()<retryAfter.current){
+      setSync("Saved on device · Sync paused");return;
+    }
     try {
       setRecords(await mergeHistory());
-      setSync("Synced to PostgreSQL");
-    } catch {
-      setSync("Saved on device · Database offline");
+      retryAfter.current=0;setSync("Synced to PostgreSQL");
+    } catch (err) {
+      retryAfter.current=Date.now()+60000;
+      setSync("Saved on device · "+(err instanceof Error&&err.message==="setup"?"Run npm run db:init":"Database offline"));
     }
   }
   async function openHistory() {
@@ -176,7 +181,7 @@ export default function PitchStudio() {
     } catch {
       setSync("Device storage unavailable");
     }
-    void syncHistory();
+    void syncHistory(true);
   }
   function restore(saved: Entry) {
     id.current = saved.id || crypto.randomUUID();
@@ -186,7 +191,13 @@ export default function PitchStudio() {
     setRemaining(remaining);
     setVoice(saved.voice);
     setReview(saved.review);
-    setProgress(saved.progress || []);
+    let unlocked=true;
+    setProgress((saved.progress||[]).map(p=>{
+      const work=unlocked&&(p.work??p.done);
+      const proof=work&&(p.proof??p.done);
+      unlocked=proof;
+      return {...p,work,proof,done:proof};
+    }));
     setLocal(!!saved.local);
     setSource(saved.source || "");
     setQuestion(saved.question || "");
@@ -297,18 +308,27 @@ export default function PitchStudio() {
     },
     [],
   );
+  const [waitingForAudio,setWaitingForAudio]=useState(false);
   function quiet() {
+    setWaitingForAudio(false);
     speech.current?.abort();
     speech.current = null;
     setLoadingVoice(false);
     setSpeaking(false);
   }
-  async function say(text: string, resume = false, preview = false) {
+  async function say(text: string, resume = false, preview = false, reveal = false) {
     quiet();
     setNotice("");
     setLoadingVoice(true);
+    setWaitingForAudio(reveal);
     const controller = new AbortController();
     speech.current = controller;
+    const started=()=>{
+      if(controller.signal.aborted)return;
+      setWaitingForAudio(false);
+      setLoadingVoice(false);
+      setSpeaking(true);
+    };
     const finished = () => {
       if (controller.signal.aborted) return;
       quiet();
@@ -341,11 +361,14 @@ export default function PitchStudio() {
         };
         line.onend = finished;
         line.onerror = () => {
-          if (!controller.signal.aborted) void say(text, resume, true);
+          if (!controller.signal.aborted) void say(text, resume, true,reveal);
         };
-        setLoadingVoice(false);
-        setSpeaking(true);
+        line.onstart=started;
         synth.speak(line);
+        const watchdog=window.setTimeout(()=>{
+          if(!controller.signal.aborted&&!synth.speaking)void say(text,resume,true,reveal);
+        },3000);
+        controller.signal.addEventListener("abort",()=>window.clearTimeout(watchdog));
         return;
       }
       setNotice(
@@ -386,10 +409,7 @@ export default function PitchStudio() {
       };
       audio.src = url;
       await audio.play();
-      if (!controller.signal.aborted) {
-        setLoadingVoice(false);
-        setSpeaking(true);
-      }
+      started();
     } catch {
       if (!controller.signal.aborted) {
         quiet();
@@ -530,7 +550,7 @@ export default function PitchStudio() {
         source: (turn as { source?: string }).source,
       });
       setQuestion(turn.question);
-      if (voiceOn.current) say(turn.question, true);
+      if (voiceOn.current) say(turn.question, true,false,true);
     }
   }
   function reset() {
@@ -666,7 +686,7 @@ export default function PitchStudio() {
                 ? "Your feedback"
                 : ending
                   ? "Preparing feedback..."
-                  : question || "Pitch your idea."}
+                  : waitingForAudio ? "Preparing your question…" : question || "Pitch your idea."}
             </h1>
             {!question && !review && !ending && <p>{welcome}</p>}
           </div>
@@ -822,8 +842,7 @@ export default function PitchStudio() {
                 />
                 <Plan items={progress} change={setProgress} review={review} />
                 <small>
-                  Check an action and its evidence to complete a task. Download
-                  a PDF to keep a copy.
+                  Complete each action, then confirm its evidence. To undo progress, uncheck the most recent step first.
                 </small>
               </div>
             </div>
@@ -1020,6 +1039,7 @@ export default function PitchStudio() {
         <div className={s.tag}>Practice library</div>
         <h2>Pitch history</h2>
         <div className={s.sync}>{sync} · Private to this browser profile</div>
+        <button className={s.retrySync} onClick={()=>void syncHistory(true)}>Retry sync</button>
         <input
           className={s.search}
           placeholder="Search pitches and answers"
@@ -1123,7 +1143,7 @@ export default function PitchStudio() {
             </div>
           </div>
         ))}
-        {question && !review && (
+        {question && !review && !waitingForAudio && (
           <div className={s.coach}>
             <b>Coach · Awaiting answer</b>
             <p>{question}</p>

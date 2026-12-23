@@ -91,12 +91,6 @@ export async function improvements(
     if (y > 1360) page();
     const p = progress[i];
     block(i + 1 + ". " + a.task, true);
-    block(
-      ((p.work ?? p.done) ? "[x]" : "[ ]") +
-        " Action completed     " +
-        ((p.proof ?? p.done) ? "[x]" : "[ ]") +
-        " Evidence collected",
-    );
     block(a.evidence);
     if (p.note) block("Notes  •  " + p.note);
   });

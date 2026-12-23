@@ -99,7 +99,7 @@ export async function remote(method: string, body?: unknown) {
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) throw Error("History unavailable");
+  if (!response.ok) throw Error((await response.json().catch(()=>null))?.error||"History unavailable");
   return response.json();
 }
 const pending = "studio.delete.";
